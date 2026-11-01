@@ -949,8 +949,13 @@ function DockSessionRow({
         ) : null}
       </Link>
       {/* The row's actions trigger: one disclosure, the ≥48px touch target
-       * below md (the ladder rule), the menu anchored RIGHT (the dock is
-       * the left edge — a left-anchored panel would clip). */}
+       * below md (the ladder rule). The panel anchors INSIDE the row's box
+       * (left-0/top-full of the li) — the В4 left-full placement landed
+       * beyond the dock's right edge, where the dock's own scroll clip
+       * (overflow-y-auto) swallowed it: the menu was in the DOM but never
+       * on screen (found by the В5 visual pass; happy-dom has no layout,
+       * so the unit suite could not see it). The panel's min-w-52 (208px)
+       * fits every dock width (220..380). */}
       <div className="flex shrink-0 items-center" data-kora-row-menu={menuId}>
         <button
           ref={triggerRef}
@@ -970,7 +975,7 @@ function DockSessionRow({
           <div
             id={menuId}
             data-testid="kora-dock-row-menu-panel"
-            className="absolute left-full top-0 z-20 ml-1 min-w-52 rounded-md border border-border-subtle bg-background py-1 shadow-lg"
+            className="absolute left-0 top-full z-20 mt-1 min-w-52 rounded-md border border-border-subtle bg-background py-1 shadow-lg"
           >
             <button
               type="button"
