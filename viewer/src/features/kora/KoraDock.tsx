@@ -443,7 +443,7 @@ export function KoraDock({
             type="button"
             data-testid="kora-dock-hidden-show"
             onClick={() => clearKoraDockHidden()}
-            className="min-h-6 rounded-sm text-xs text-foreground-secondary underline decoration-border-subtle underline-offset-2 transition-colors duration-instant hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-bright"
+            className="min-h-12 rounded-sm text-xs text-foreground-secondary underline decoration-border-subtle underline-offset-2 transition-colors duration-instant hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-bright md:min-h-6"
           >
             {t("kora.dock.hiddenShow")}
           </button>
@@ -1059,7 +1059,7 @@ function DockRenameForm({
           data-testid="kora-dock-rename-save"
           aria-label={t("kora.dock.renameSave")}
           onClick={submit}
-          className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-sm text-foreground-secondary transition-colors duration-instant hover:bg-elevated hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-bright"
+          className="inline-flex min-h-12 min-w-8 items-center justify-center rounded-sm text-foreground-secondary transition-colors duration-instant hover:bg-elevated hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-bright md:min-h-8"
         >
           <Check aria-hidden className="size-3.5" />
         </button>
@@ -1068,7 +1068,7 @@ function DockRenameForm({
           data-testid="kora-dock-rename-cancel"
           aria-label={t("kora.dock.renameCancel")}
           onClick={onDone}
-          className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-sm text-foreground-muted transition-colors duration-instant hover:bg-elevated hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-bright"
+          className="inline-flex min-h-12 min-w-8 items-center justify-center rounded-sm text-foreground-muted transition-colors duration-instant hover:bg-elevated hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-bright md:min-h-8"
         >
           <X aria-hidden className="size-3.5" />
         </button>
