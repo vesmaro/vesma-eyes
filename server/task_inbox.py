@@ -210,7 +210,12 @@ async def refresh_inbox(registry: ServerRegistry, store: Store) -> dict[str, Any
     the ``task_inbox_last_scan`` board_meta marker for the GET endpoint,
     together with the ``task_inbox_refreshed_at`` marker (the refreshed_at
     stamp is skipped when the scan is FULLY degraded — untouched mirror rows
-    must not read as fresh)."""
+    must not read as fresh). A green listing leg is also positive evidence
+    the store is reachable: a registry row stuck in ``state="error"`` (only
+    the manual add/reload/sync actions write it) is healed back to ``idle``
+    so /api/health reflects actual reachability — hysteresis: the scan
+    never WRITES ``error`` (a red leg is transient, it just fails to heal),
+    and paused/syncing rows are never touched."""
     servers = registry.active_servers()
     results = await asyncio.gather(*(_fetch_server_hits(s) for s in servers))
     scanned = 0
@@ -241,6 +246,23 @@ async def refresh_inbox(registry: ServerRegistry, store: Store) -> dict[str, Any
                 continue  # duplicate within one scan: first server wins
             seen.add(rec["memory_id"])
             batch.append(rec)
+    # Stuck-state heal (core51-health-vs-scan-mismatch): ``state`` is a
+    # persisted lifecycle field written ONLY by the manual action endpoints
+    # (add/reload/sync on a failed probe) — one failed probe during a store
+    # blip stuck rows in ``error`` forever while the scan and ping stayed
+    # green. A green listing leg is positive evidence of reachability:
+    # heal ``error`` -> ``idle`` so /api/health reflects reality. The exact
+    # ``== "error"`` check keeps it idempotent (healed once, then no-op —
+    # no server_log spam) and leaves paused/syncing strictly untouched.
+    for server, (code, _hits, detail, _truncated) in zip(servers, results):
+        if code != 200 or detail:
+            continue  # red leg: no positive evidence, nothing to heal
+        name = server["name"]
+        row = store.get_server(name)
+        if row is not None and row.get("state") == "error":
+            registry.set_state(name, "idle")
+            store.log_server_action(name, "auto-recovered",
+                                    "green scan leg cleared stuck error state")
     seen_at = _now()
     found, new = store.upsert_inbox_records(batch, seen_at)
     # The refreshed_at marker means "the mirror was refreshed at T" — a
