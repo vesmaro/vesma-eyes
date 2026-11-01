@@ -11,7 +11,9 @@
 > ссылок (07l §12, agents-ide blueprint).
 > Sources (проверено чтением кода на c97b0b9): viewer/src/features/kora/*,
 > server/app.py (kora-роуты, steering-гварды), server/kora/{relay,relay_transport}.py,
-> server/kora/*_reader.py, docs/kora/openapi.yaml.
+> server/kora/*_reader.py, docs/kora/openapi.yaml. Визуальный артефакт-ряд
+> В4/В5 — вне репо: /var/home/abyss/.local/opt/design-shots/ (kora-w4/,
+> kora-v5-polish/).
 > Doctrine: 07l (каркас v7), 07j (дерево/честность), 07a (словарь), 06
 > (motion), 02 (токены), [agents-ide blueprint](../agents-ide/blueprint.md) (стык, §9).
 
