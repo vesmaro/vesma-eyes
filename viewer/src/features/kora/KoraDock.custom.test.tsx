@@ -52,10 +52,14 @@ const MODEL = buildKoraTree(KORA_FIXTURE_SESSIONS, EXECUTORS);
 
 const mountedRoots: Root[] = [];
 
-function mountDock(): { container: HTMLElement; root: Root } {
-  // The TIMELINE view: one flat list — every row reachable without
-  // unfolding a group (the customization tests hide rows one by one).
-  localStorage.setItem("vesmaro.koraDockView", "timeline");
+function mountDock(view: "work" | "host" | "timeline" = "timeline"): {
+  container: HTMLElement;
+  root: Root;
+} {
+  // The TIMELINE view by default: one flat list — every row reachable
+  // without unfolding a group (the customization tests hide rows one by
+  // one). The WORK view is opt-in (the closed-group seeding test).
+  localStorage.setItem("vesmaro.koraDockView", view);
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -334,6 +338,40 @@ describe("KoraDock customization (В4)", () => {
       triggers[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect(container.querySelectorAll('[data-testid="kora-dock-row-menu-panel"]')).toHaveLength(1);
+  });
+
+  it("a persisted alias stays searchable while its group is closed (the eager seed)", () => {
+    // The alias arrives from STORAGE (the reload shape) — it never passed
+    // through the store this visit, and the session's group is CLOSED: no
+    // row renders, the lazy per-row seed would never fire, the search used
+    // to miss its own alias.
+    const target = KORA_FIXTURE_SESSIONS[0]!;
+    localStorage.setItem(`vesmaro.koraAlias:${target.id}`, "зазубренное-имя");
+    resetKoraDockCustomForTests();
+    const { container } = mountDock("work");
+    // Close every open group — the precondition: zero rows rendered.
+    for (const button of [
+      ...container.querySelectorAll<HTMLButtonElement>('button[aria-expanded="true"]'),
+    ]) {
+      act(() => {
+        button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+    }
+    expect(sessionRows(container)).toHaveLength(0);
+    const search = container.querySelector<HTMLInputElement>("input[type='search']");
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(search!, "зазубренное");
+      search!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // The honest counter reads the same filter the rows do: the alias is
+    // found even though no row ever rendered this visit (the row itself
+    // sits behind the closed group — the В1 view discipline, not В4's).
+    expect(container.textContent).toContain("найдено: 1");
+    expect(container.textContent).not.toContain("найдено: 0");
   });
 
   it("an IME composition keeps the rename keys: Enter confirms the candidate, not the alias", () => {

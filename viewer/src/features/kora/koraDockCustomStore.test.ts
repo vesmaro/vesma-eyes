@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearKoraDockHidden,
   getKoraDockAlias,
+  getKoraDockAliases,
   getKoraDockCustomPersistFailure,
   getKoraDockHidden,
   getKoraDockPins,
   resetKoraDockCustomForTests,
+  seedKoraDockAliases,
   setKoraDockAlias,
   setKoraDockHidden,
   setKoraDockPinned,
@@ -158,5 +160,28 @@ describe("subscriptions", () => {
     clearKoraDockHidden();
     unsub();
     expect(seen).toHaveLength(4);
+  });
+
+  it("batch-seeds persisted aliases with ONE notify and a NEW snapshot (the closed-group search leg)", () => {
+    // The reload shape: the aliases live in storage, the map has never
+    // seen them (the lazy seed fires per rendered row only).
+    localStorage.setItem("vesmaro.koraAlias:s1", "алиас один");
+    localStorage.setItem("vesmaro.koraAlias:s2", "алиас два");
+    resetKoraDockCustomForTests();
+    const seen: number[] = [];
+    const unsub = subscribeKoraDockCustom(() => seen.push(seen.length));
+    expect(getKoraDockAliases().size).toBe(0); // not seeded (lazy = per row)
+    const firstMap = getKoraDockAliases();
+    expect(seedKoraDockAliases(["s1", "s2", "s1"])).toBe(true);
+    expect(seen).toHaveLength(1); // one notify for the whole batch
+    expect(getKoraDockAliases()).not.toBe(firstMap); // snapshot replaced
+    expect(getKoraDockAliases().get("s1")).toBe("алиас один");
+    expect(getKoraDockAliases().get("s2")).toBe("алиас два");
+    // A fully-seeded batch is a no-op: no notify, same snapshot.
+    const afterSeed = getKoraDockAliases();
+    expect(seedKoraDockAliases(["s1", "s2"])).toBe(false);
+    expect(seen).toHaveLength(1);
+    expect(getKoraDockAliases()).toBe(afterSeed);
+    unsub();
   });
 });

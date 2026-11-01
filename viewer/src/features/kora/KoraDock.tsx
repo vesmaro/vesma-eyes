@@ -27,6 +27,7 @@ import {
 } from "./koraFrameStorage";
 import {
   clearKoraDockHidden,
+  seedKoraDockAliases,
   setKoraDockAlias,
   setKoraDockHidden,
   setKoraDockPinned,
@@ -207,6 +208,15 @@ export function KoraDock({
   };
 
   const needle = query.trim().toLowerCase();
+
+  // В5 polish (В4 review): the search reads the alias map DIRECTLY, but the
+  // store's seed is lazy-per-ROW — sessions inside CLOSED groups never
+  // render a row, so their persisted aliases never seed and the search
+  // misses them. Seed the LOADED slice eagerly instead (one notify per
+  // items change; the map mutation is in-place, the snapshot stays stable).
+  useEffect(() => {
+    seedKoraDockAliases(items.map((session) => session.id));
+  }, [items]);
 
   // В4 — the LOCAL hiding is the FIRST stage of the funnel: a hidden row
   // leaves every view AND the search (hidden means hidden — searching is
