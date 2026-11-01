@@ -446,6 +446,87 @@ class TestScanEngine:
                           "errors": [], "sources": []}
         assert store.inbox_refreshed_at() != ""
 
+    # ----------------------------------------------- stuck-state healing
+    # core51-health-vs-scan-mismatch (prod core-51): ``state`` is persisted
+    # and written ONLY by the manual action endpoints — one failed probe
+    # during a store blip stuck rows in ``error`` forever while the scan
+    # stayed green. A green listing leg heals ``error`` -> ``idle``;
+    # a red leg never WRITES ``error``; paused/syncing stay untouched.
+
+    @staticmethod
+    def _recovered_count(inbox_env) -> int:
+        # server_log is shared across the session's tests — assertions
+        # reason about THIS test's delta, not absolute history.
+        return sum(1 for h in inbox_env.store.server_history("qa-inbox")
+                   if h["action"] == "auto-recovered")
+
+    def test_green_scan_heals_persisted_error_state(self, inbox_env, client,
+                                                    ui_auth, fake_mnemos):
+        """A row stuck in state=error with a green scan leg is healed to
+        idle (server_log carries the auto-recovered trail)."""
+        fake_mnemos.listing_results = [hit("m1")]
+        baseline = self._recovered_count(inbox_env)
+        inbox_env.registry.set_state("qa-inbox", "error")
+        r = client.post("/api/tasks/inbox/refresh", headers=ui_auth)
+        assert r.status_code == 200, r.text
+        assert r.json()["sources"][0]["error"] is None
+        assert inbox_env.store.get_server("qa-inbox")["state"] == "idle"
+        assert self._recovered_count(inbox_env) == baseline + 1
+
+    def test_red_scan_leg_never_writes_error_and_keeps_it(self, inbox_env,
+                                                          client, ui_auth,
+                                                          fake_mnemos):
+        """Hysteresis: a failing source keeps its stuck error (the red leg
+        merely fails to heal) and a green sibling is healed — the scan
+        never repaints any row to error."""
+        inbox_env.store.upsert_server({
+            "name": "qa-dead", "url": "http://127.0.0.1:9",
+            "group_name": "default", "description": "", "token_ref": "",
+        })
+        inbox_env.registry.set_enabled("qa-dead", True)
+        inbox_env.registry.set_state("qa-dead", "error")
+        try:
+            fake_mnemos.listing_results = [hit("m1")]
+            r = client.post("/api/tasks/inbox/refresh", headers=ui_auth)
+            assert r.status_code == 200
+            assert inbox_env.store.get_server("qa-dead")["state"] == "error"
+            assert not [h for h in inbox_env.store.server_history("qa-dead")
+                        if h["action"] == "auto-recovered"]
+            # the green sibling heals on the same scan
+            assert inbox_env.store.get_server("qa-inbox")["state"] == "idle"
+        finally:
+            inbox_env.store.delete_server("qa-dead")
+
+    def test_heal_is_idempotent_single_log_entry(self, inbox_env, client,
+                                                 ui_auth, fake_mnemos):
+        """Once healed to idle the exact ==error check makes every later
+        green scan a no-op — exactly one auto-recovered entry for THIS
+        test's stuck row, no spam."""
+        fake_mnemos.listing_results = [hit("m1")]
+        baseline = self._recovered_count(inbox_env)
+        inbox_env.registry.set_state("qa-inbox", "error")
+        for _ in range(3):  # limiter fresh per test (5/60s)
+            assert client.post(
+                "/api/tasks/inbox/refresh", headers=ui_auth).status_code == 200
+        assert inbox_env.store.get_server("qa-inbox")["state"] == "idle"
+        assert self._recovered_count(inbox_env) == baseline + 1
+
+    def test_heal_leaves_paused_and_syncing_states_alone(self, inbox_env,
+                                                         client, ui_auth,
+                                                         fake_mnemos):
+        """The heal only ever touches the exact ``error`` state: paused
+        rows are not scanned at all, syncing rows are scanned but never
+        repainted."""
+        fake_mnemos.listing_results = [hit("m1")]
+        baseline = self._recovered_count(inbox_env)
+        inbox_env.registry.set_state("qa-inbox", "paused")
+        client.post("/api/tasks/inbox/refresh", headers=ui_auth)
+        assert inbox_env.store.get_server("qa-inbox")["state"] == "paused"
+        inbox_env.registry.set_state("qa-inbox", "syncing")
+        client.post("/api/tasks/inbox/refresh", headers=ui_auth)
+        assert inbox_env.store.get_server("qa-inbox")["state"] == "syncing"
+        assert self._recovered_count(inbox_env) == baseline
+
     def test_edge_form_hits_are_mirrored(self, inbox_env, client, ui_auth,
                                          fake_mnemos):
         """Prod 1.3.0 regression: hits without created_at, with excerpt —
