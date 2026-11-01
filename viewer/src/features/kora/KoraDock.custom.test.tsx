@@ -303,4 +303,37 @@ describe("KoraDock customization (В4)", () => {
     );
     spy.mockRestore();
   });
+
+  // ── В5 polish (the В4 review P3s) ────────────────────────────────────
+
+  it("an IME composition keeps the rename keys: Enter confirms the candidate, not the alias", () => {
+    const { container } = mountDock();
+    rowAction(container, "rename");
+    const field = container.querySelector<HTMLInputElement>(
+      '[data-testid="kora-dock-rename-input"]',
+    );
+    expect(field).not.toBeNull();
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(field!, "частично");
+      field!.dispatchEvent(new Event("input", { bubbles: true }));
+      // The composition-confirm Enter (CJK input): the form must NOT
+      // commit mid-composition.
+      const composing = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(composing, "isComposing", { value: true });
+      field!.dispatchEvent(composing);
+    });
+    // Still renaming, nothing written — the composition kept its Enter.
+    expect(
+      container.querySelector('[data-testid="kora-dock-rename-input"]'),
+    ).not.toBeNull();
+    expect(aliasStored()).toBeNull();
+  });
 });

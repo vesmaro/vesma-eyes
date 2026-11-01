@@ -408,6 +408,12 @@ export function KoraComposer({
   // instance. A zero-activatable panel never intercepts — the keyboard
   // falls through honestly.
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // В5 polish (В4 review): a keydown during an IME composition (CJK
+    // input) serves the composition itself — Enter CONFIRMS the candidate,
+    // arrows page it. Reading those keys as accept/send/dismiss fired the
+    // draft mid-composition. No preventDefault: the composition keeps the
+    // key (keyCode 229 is the legacy WebKit composition signal).
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (menuActive && token !== null) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();

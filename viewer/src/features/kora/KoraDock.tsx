@@ -1035,6 +1035,10 @@ function DockRenameForm({
         autoFocus
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={(event) => {
+          // В5 polish (В4 review): the composer's IME guard — Enter
+          // confirms the composition candidate, it must not commit the
+          // alias mid-composition (CJK input).
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "Enter") {
             event.preventDefault();
             submit();

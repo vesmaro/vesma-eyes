@@ -140,6 +140,20 @@ function pressKey(field: HTMLTextAreaElement, key: string): void {
   });
 }
 
+/** A keydown DURING an IME composition (CJK input): the composition owns
+ * the key (Enter confirms the candidate). defineProperty — the marker
+ * must ride regardless of the environment's KeyboardEventInit support. */
+function pressComposingKey(field: HTMLTextAreaElement, key: string): void {
+  act(() => {
+    const composing = new KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(composing, "isComposing", { value: true });
+    field.dispatchEvent(composing);
+  });
+}
 
 const menu = (container: HTMLElement): HTMLElement | null =>
   container.querySelector<HTMLElement>('[data-testid="kora-symbol-menu"]');
@@ -202,6 +216,32 @@ describe("KoraComposer symbols (В4)", () => {
       "Нет совпадений с каталогом сессии",
     );
     expect(menuRows(container)).toHaveLength(0);
+  });
+
+  it("an IME composition keeps its keys: Enter confirms the candidate, not the menu or a send", () => {
+    const send = vi.fn(() => new Promise<never>(() => {}));
+    const { container } = mountComposer({
+      relayAlive: true,
+      registryItems: OTHERS,
+      gateway: {
+        ...rosterGateway([]),
+        sendMessage: send,
+      } as unknown as KoraGateway,
+    });
+    const field = input(container);
+    typeText(field, "#про");
+    expect(menu(container)).not.toBeNull();
+    pressComposingKey(field, "Enter");
+    // The composition ate the Enter — no accept, no dismiss, no send.
+    expect(menu(container)).not.toBeNull();
+    expect(field.value).toBe("#про");
+    expect(send).not.toHaveBeenCalled();
+    pressComposingKey(field, "Escape");
+    expect(menu(container)).not.toBeNull();
+    // A REAL Enter (the composition is over) accepts as usual.
+    pressKey(field, "Enter");
+    expect(field.value).toBe("#Прошлый кейс ");
+    expect(menu(container)).toBeNull();
   });
 
   it("# fuzzy-searches the loaded registry and excludes the open session", () => {
