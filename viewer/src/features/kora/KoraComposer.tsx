@@ -443,15 +443,25 @@ export function KoraComposer({
 
   // The honest per-symbol notes: the EMPTY fact (a zero-match / an absent
   // source) and the always-on footer (what the menu reads from). No state
-  // invents data — the notes name the real sources.
+  // invents data — the notes name the real sources. В5 polish (В4 review):
+  // the @ note no longer conflates its two honest facts — a REPORTED cwd
+  // with a non-matching typed body reads «нет совпадений»; only a session
+  // without a cwd claims the catalog is not reported.
   const emptyNoteKey =
     token?.symbol === "@"
-      ? "kora.composer.symAtEmpty"
+      ? typeof session.cwd === "string" && session.cwd.length > 0
+        ? "kora.composer.symAtNoMatch"
+        : "kora.composer.symAtEmpty"
       : token?.symbol === "#"
         ? "kora.composer.symHashEmpty"
         : token?.symbol === "$"
           ? "kora.composer.symDollarEmpty"
           : "kora.composer.symSlashUnknown";
+  // В5 polish (В4 review): the @ hints appear ON INPUT, not preemptively —
+  // a bare «@» (no typed body yet) seeds nothing, the panel stays closed
+  // (the koraComposerSymbols guard returns zero rows; rendering an
+  // informational panel over zero input would pretend a search happened).
+  const atAwaitingInput = token?.symbol === "@" && token.body.length === 0;
   const footerNoteKey =
     token?.symbol === "@"
       ? "kora.composer.symAtNote"
@@ -500,7 +510,7 @@ export function KoraComposer({
          * no menu roles); a zero-activatable panel is informational only.
          * «!» is not in the closed trigger set — a draft with «!» opens
          * nothing (the anti-argv pin, ADR-0019). */}
-        {token !== null && !dismissedThisToken ? (
+        {token !== null && !dismissedThisToken && !atAwaitingInput ? (
           <div
             data-testid="kora-symbol-menu"
             role="group"

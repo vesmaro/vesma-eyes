@@ -2780,6 +2780,7 @@ export const ru = {
   "kora.composer.symHashEmpty": "Сессий не найдено",
   "kora.composer.symHashNote": "Поиск по загруженному реестру сессий — упоминание вставляется в текст",
   "kora.composer.symDollarEmpty": "Ростер специалистов не сообщается",
+  "kora.composer.symAtNoMatch": "Нет совпадений с каталогом сессии",
   "kora.composer.symDollarNote":
     "Упоминание специалиста из ростера вставляется в текст — локальный выбор, не привязка к отправке",
   "kora.composer.symSlashUnknown": "Неизвестная команда",

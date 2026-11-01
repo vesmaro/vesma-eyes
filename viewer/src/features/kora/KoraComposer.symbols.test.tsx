@@ -140,6 +140,7 @@ function pressKey(field: HTMLTextAreaElement, key: string): void {
   });
 }
 
+
 const menu = (container: HTMLElement): HTMLElement | null =>
   container.querySelector<HTMLElement>('[data-testid="kora-symbol-menu"]');
 
@@ -156,7 +157,7 @@ afterEach(async () => {
 });
 
 describe("KoraComposer symbols (В4)", () => {
-  it("@ opens with the cwd reference; Enter ACCEPTS the insert (never a send)", async () => {
+  it("@ hints appear ON INPUT: a bare «@» seeds nothing, the typed body opens the cwd row; Enter ACCEPTS (never a send)", () => {
     const send = vi.fn(() => new Promise<never>(() => {}));
     const { container } = mountComposer({
       relayAlive: true,
@@ -165,7 +166,11 @@ describe("KoraComposer symbols (В4)", () => {
         sendMessage: send,
       } as unknown as KoraGateway,
     });
+    // В5 polish (В4 review): the hint appears по факту ввода — a bare «@»
+    // (the search has not begun) opens NO panel.
     typeText(input(container), "глянь @");
+    expect(menu(container)).toBeNull();
+    typeText(input(container), "глянь @/ho");
     expect(menu(container)).not.toBeNull();
     expect(container.textContent).toContain("/home/abyss/proj");
     // The honest degradation note: the registry reports no file list.
@@ -181,10 +186,20 @@ describe("KoraComposer symbols (В4)", () => {
     const { container } = mountComposer({
       session: session({ cwd: null }),
     });
-    typeText(input(container), "@");
+    typeText(input(container), "@x");
     expect(menu(container)).not.toBeNull();
     expect(container.querySelector('[data-testid="kora-symbol-empty"]')?.textContent).toBe(
       "Каталог сессии не сообщается",
+    );
+    expect(menuRows(container)).toHaveLength(0);
+  });
+
+  it("@ with a REPORTED cwd but a non-matching body reads the honest no-match note", () => {
+    const { container } = mountComposer({});
+    typeText(input(container), "@чегонет");
+    expect(menu(container)).not.toBeNull();
+    expect(container.querySelector('[data-testid="kora-symbol-empty"]')?.textContent).toBe(
+      "Нет совпадений с каталогом сессии",
     );
     expect(menuRows(container)).toHaveLength(0);
   });

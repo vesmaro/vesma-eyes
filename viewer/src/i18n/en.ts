@@ -2724,6 +2724,7 @@ export const en: Record<TranslationKey, string> = {
   "kora.composer.symHashNote":
     "A search over the loaded session registry — the mention is inserted into the text",
   "kora.composer.symDollarEmpty": "The specialist roster is not reported",
+  "kora.composer.symAtNoMatch": "No match for the session's directory",
   "kora.composer.symDollarNote":
     "A specialist mention from the roster is inserted into the text — a local choice, not a send binding",
   "kora.composer.symSlashUnknown": "Unknown command",

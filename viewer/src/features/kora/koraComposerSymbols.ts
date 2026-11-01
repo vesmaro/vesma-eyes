@@ -107,11 +107,14 @@ export const SYMBOL_SUGGESTION_LIMIT = 8;
  * @ — the session's cwd reference (links, not reads). ONE real row when
  * the session reports a cwd and it matches the typed body; an empty list
  * otherwise (the component renders the honest note — no invented files,
- * the registry reports no file list).
+ * the registry reports no file list). В5 polish (В4 review): the hints
+ * appear ON INPUT, not preemptively — an EMPTY body (a bare «@») seeds
+ * nothing; the cwd row shows once the user actually starts searching.
  */
 export function atSuggestions(session: KoraSession, body: string): readonly KoraSymbolSuggestion[] {
   const cwd = session.cwd;
   if (typeof cwd !== "string" || cwd.length === 0) return [];
+  if (body.length === 0) return [];
   if (fuzzyRank(cwd, body) === null) return [];
   return [
     {

@@ -90,11 +90,15 @@ describe("detectSymbolToken (the closed trigger set)", () => {
 });
 
 describe("atSuggestions (the honest cwd degradation)", () => {
-  it("offers the cwd itself as ONE reference row (links, not reads)", () => {
-    const rows = atSuggestions(session(), "");
+  it("offers the cwd itself as ONE reference row once the search has begun (links, not reads)", () => {
+    const rows = atSuggestions(session(), "ho");
     expect(rows).toHaveLength(1);
     expect(rows[0]?.insert).toBe("@/home/abyss/proj");
     expect(rows[0]?.label).toBe("/home/abyss/proj");
+  });
+
+  it("seeds NOTHING for an empty body — the hints appear on input, not preemptively", () => {
+    expect(atSuggestions(session(), "")).toHaveLength(0);
   });
 
   it("filters by the typed body (fuzzy: prefix, substring, subsequence)", () => {
