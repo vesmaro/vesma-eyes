@@ -285,7 +285,15 @@ export function KoraComposer({
     if (pending === null) return;
     pendingCaretRef.current = null;
     const el = inputRef.current;
-    if (el !== null) el.setSelectionRange(pending, pending);
+    if (el !== null) {
+      // В5 polish (В4 review): a MOUSE-selected row leaves the focus on the
+      // menu button — which unmounts with the menu, dropping the keyboard
+      // to body (typing goes nowhere after a pick). The field takes the
+      // focus back before the caret moves; a keyboard accept is a no-op
+      // here (the focus is already in the field).
+      el.focus();
+      el.setSelectionRange(pending, pending);
+    }
     setCaret((current) => (current === pending ? current : pending));
   });
 
@@ -536,6 +544,10 @@ export function KoraComposer({
                     data-testid="kora-symbol-row"
                     data-highlight={index === highlight || undefined}
                     onClick={() => applySuggestion(row.suggestion)}
+                    // В5 polish (В4 review): the pointer drives the highlight
+                    // too (the autocomplete grammar — arrows and the mouse
+                    // share one highlighted row, Enter/click accepts it).
+                    onMouseEnter={() => setHighlightState({ key: tokenKey, index })}
                     className={cn(
                       "flex w-full items-baseline gap-2 px-3 py-2 text-left text-xs",
                       "focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-iris-bright",
@@ -559,6 +571,7 @@ export function KoraComposer({
                     data-highlight={index === highlight || undefined}
                     aria-disabled={!row.enabled || undefined}
                     onClick={() => activateRow(row)}
+                    onMouseEnter={() => setHighlightState({ key: tokenKey, index })}
                     className={cn(
                       "flex w-full items-baseline gap-2 px-3 py-2 text-left font-mono text-xs",
                       "focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-iris-bright",

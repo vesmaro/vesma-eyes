@@ -244,6 +244,33 @@ describe("KoraComposer symbols (В4)", () => {
     expect(menu(container)).toBeNull();
   });
 
+  it("a mouse-selected row keeps the keyboard: the field takes the focus back", () => {
+    const { container } = mountComposer({ registryItems: OTHERS });
+    const field = input(container);
+    typeText(field, "#про");
+    const row = menuRows(container)[0]!;
+    act(() => {
+      row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      row.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    // The insert landed AND the keyboard stayed on the field (the menu
+    // button unmounts; without the fix the focus dropped to body).
+    expect(field.value).toBe("#Прошлый кейс ");
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("hovering a row moves the highlight (the pointer shares the grammar)", () => {
+    const { container } = mountComposer({ registryItems: OTHERS });
+    typeText(input(container), "#");
+    const rows = menuRows(container);
+    expect(rows[0]?.getAttribute("data-highlight")).toBe("true");
+    act(() => {
+      rows[1]?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(rows[1]?.getAttribute("data-highlight")).toBe("true");
+    expect(rows[0]?.getAttribute("data-highlight")).toBeNull();
+  });
+
   it("# fuzzy-searches the loaded registry and excludes the open session", () => {
     const { container } = mountComposer({ registryItems: OTHERS });
     typeText(input(container), "#");
