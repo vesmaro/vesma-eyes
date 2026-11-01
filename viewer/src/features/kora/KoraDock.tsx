@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   Check,
@@ -27,6 +27,7 @@ import {
 } from "./koraFrameStorage";
 import {
   clearKoraDockHidden,
+  seedKoraDockAliases,
   setKoraDockAlias,
   setKoraDockHidden,
   setKoraDockPinned,
@@ -207,6 +208,15 @@ export function KoraDock({
   };
 
   const needle = query.trim().toLowerCase();
+
+  // В5 polish (В4 review): the search reads the alias map DIRECTLY, but the
+  // store's seed is lazy-per-ROW — sessions inside CLOSED groups never
+  // render a row, so their persisted aliases never seed and the search
+  // misses them. Seed the LOADED slice eagerly instead (one notify per
+  // items change; the map mutation is in-place, the snapshot stays stable).
+  useEffect(() => {
+    seedKoraDockAliases(items.map((session) => session.id));
+  }, [items]);
 
   // В4 — the LOCAL hiding is the FIRST stage of the funnel: a hidden row
   // leaves every view AND the search (hidden means hidden — searching is
@@ -443,7 +453,7 @@ export function KoraDock({
             type="button"
             data-testid="kora-dock-hidden-show"
             onClick={() => clearKoraDockHidden()}
-            className="min-h-6 rounded-sm text-xs text-foreground-secondary underline decoration-border-subtle underline-offset-2 transition-colors duration-instant hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-bright"
+            className="min-h-12 rounded-sm text-xs text-foreground-secondary underline decoration-border-subtle underline-offset-2 transition-colors duration-instant hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-bright md:min-h-6"
           >
             {t("kora.dock.hiddenShow")}
           </button>
@@ -833,7 +843,12 @@ function DockSessionRow({
   const pinned = pins.includes(session.id);
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const menuId = `kora-dock-row-menu-${session.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+  // В5 polish (В4 review): the id is PER-INSTANCE (React useId) — one
+  // session can render TWICE (the pin-section shelf AND its view row), and
+  // the id-from-session-id made the two instances share one DOM id: an
+  // ambiguous aria-controls target and click-outside aliasing between the
+  // instances' menus (opening one did not close the other).
+  const menuId = useId();
 
   // Click-outside + Escape close the row menu; focus returns to the
   // trigger (the SelectorButton disclosure contract: the focus never
@@ -934,8 +949,13 @@ function DockSessionRow({
         ) : null}
       </Link>
       {/* The row's actions trigger: one disclosure, the ≥48px touch target
-       * below md (the ladder rule), the menu anchored RIGHT (the dock is
-       * the left edge — a left-anchored panel would clip). */}
+       * below md (the ladder rule). The panel anchors INSIDE the row's box
+       * (left-0/top-full of the li) — the В4 left-full placement landed
+       * beyond the dock's right edge, where the dock's own scroll clip
+       * (overflow-y-auto) swallowed it: the menu was in the DOM but never
+       * on screen (found by the В5 visual pass; happy-dom has no layout,
+       * so the unit suite could not see it). The panel's min-w-52 (208px)
+       * fits every dock width (220..380). */}
       <div className="flex shrink-0 items-center" data-kora-row-menu={menuId}>
         <button
           ref={triggerRef}
@@ -955,7 +975,7 @@ function DockSessionRow({
           <div
             id={menuId}
             data-testid="kora-dock-row-menu-panel"
-            className="absolute left-full top-0 z-20 ml-1 min-w-52 rounded-md border border-border-subtle bg-background py-1 shadow-lg"
+            className="absolute left-0 top-full z-20 mt-1 min-w-52 rounded-md border border-border-subtle bg-background py-1 shadow-lg"
           >
             <button
               type="button"
@@ -1018,7 +1038,9 @@ function DockRenameForm({
   const t = useT();
   const current = useKoraDockAlias(session.id);
   const [value, setValue] = useState(current ?? "");
-  const inputId = `kora-dock-rename-${session.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+  // В5 polish (В4 review): per-instance id (React useId) — the rename form
+  // can coexist with the same session's other instance (pin-section + row).
+  const inputId = useId();
   const submit = (): void => {
     setKoraDockAlias(session.id, value);
     onDone();
@@ -1035,6 +1057,10 @@ function DockRenameForm({
         autoFocus
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={(event) => {
+          // В5 polish (В4 review): the composer's IME guard — Enter
+          // confirms the composition candidate, it must not commit the
+          // alias mid-composition (CJK input).
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "Enter") {
             event.preventDefault();
             submit();
@@ -1055,7 +1081,7 @@ function DockRenameForm({
           data-testid="kora-dock-rename-save"
           aria-label={t("kora.dock.renameSave")}
           onClick={submit}
-          className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-sm text-foreground-secondary transition-colors duration-instant hover:bg-elevated hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-bright"
+          className="inline-flex min-h-12 min-w-8 items-center justify-center rounded-sm text-foreground-secondary transition-colors duration-instant hover:bg-elevated hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-bright md:min-h-8"
         >
           <Check aria-hidden className="size-3.5" />
         </button>
@@ -1064,7 +1090,7 @@ function DockRenameForm({
           data-testid="kora-dock-rename-cancel"
           aria-label={t("kora.dock.renameCancel")}
           onClick={onDone}
-          className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-sm text-foreground-muted transition-colors duration-instant hover:bg-elevated hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-bright"
+          className="inline-flex min-h-12 min-w-8 items-center justify-center rounded-sm text-foreground-muted transition-colors duration-instant hover:bg-elevated hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-iris-bright md:min-h-8"
         >
           <X aria-hidden className="size-3.5" />
         </button>

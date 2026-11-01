@@ -140,6 +140,21 @@ function pressKey(field: HTMLTextAreaElement, key: string): void {
   });
 }
 
+/** A keydown DURING an IME composition (CJK input): the composition owns
+ * the key (Enter confirms the candidate). defineProperty — the marker
+ * must ride regardless of the environment's KeyboardEventInit support. */
+function pressComposingKey(field: HTMLTextAreaElement, key: string): void {
+  act(() => {
+    const composing = new KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(composing, "isComposing", { value: true });
+    field.dispatchEvent(composing);
+  });
+}
+
 const menu = (container: HTMLElement): HTMLElement | null =>
   container.querySelector<HTMLElement>('[data-testid="kora-symbol-menu"]');
 
@@ -156,7 +171,7 @@ afterEach(async () => {
 });
 
 describe("KoraComposer symbols (В4)", () => {
-  it("@ opens with the cwd reference; Enter ACCEPTS the insert (never a send)", async () => {
+  it("@ hints appear ON INPUT: a bare «@» seeds nothing, the typed body opens the cwd row; Enter ACCEPTS (never a send)", () => {
     const send = vi.fn(() => new Promise<never>(() => {}));
     const { container } = mountComposer({
       relayAlive: true,
@@ -165,7 +180,11 @@ describe("KoraComposer symbols (В4)", () => {
         sendMessage: send,
       } as unknown as KoraGateway,
     });
+    // В5 polish (В4 review): the hint appears по факту ввода — a bare «@»
+    // (the search has not begun) opens NO panel.
     typeText(input(container), "глянь @");
+    expect(menu(container)).toBeNull();
+    typeText(input(container), "глянь @/ho");
     expect(menu(container)).not.toBeNull();
     expect(container.textContent).toContain("/home/abyss/proj");
     // The honest degradation note: the registry reports no file list.
@@ -181,12 +200,75 @@ describe("KoraComposer symbols (В4)", () => {
     const { container } = mountComposer({
       session: session({ cwd: null }),
     });
-    typeText(input(container), "@");
+    typeText(input(container), "@x");
     expect(menu(container)).not.toBeNull();
     expect(container.querySelector('[data-testid="kora-symbol-empty"]')?.textContent).toBe(
       "Каталог сессии не сообщается",
     );
     expect(menuRows(container)).toHaveLength(0);
+  });
+
+  it("@ with a REPORTED cwd but a non-matching body reads the honest no-match note", () => {
+    const { container } = mountComposer({});
+    typeText(input(container), "@чегонет");
+    expect(menu(container)).not.toBeNull();
+    expect(container.querySelector('[data-testid="kora-symbol-empty"]')?.textContent).toBe(
+      "Нет совпадений с каталогом сессии",
+    );
+    expect(menuRows(container)).toHaveLength(0);
+  });
+
+  it("an IME composition keeps its keys: Enter confirms the candidate, not the menu or a send", () => {
+    const send = vi.fn(() => new Promise<never>(() => {}));
+    const { container } = mountComposer({
+      relayAlive: true,
+      registryItems: OTHERS,
+      gateway: {
+        ...rosterGateway([]),
+        sendMessage: send,
+      } as unknown as KoraGateway,
+    });
+    const field = input(container);
+    typeText(field, "#про");
+    expect(menu(container)).not.toBeNull();
+    pressComposingKey(field, "Enter");
+    // The composition ate the Enter — no accept, no dismiss, no send.
+    expect(menu(container)).not.toBeNull();
+    expect(field.value).toBe("#про");
+    expect(send).not.toHaveBeenCalled();
+    pressComposingKey(field, "Escape");
+    expect(menu(container)).not.toBeNull();
+    // A REAL Enter (the composition is over) accepts as usual.
+    pressKey(field, "Enter");
+    expect(field.value).toBe("#Прошлый кейс ");
+    expect(menu(container)).toBeNull();
+  });
+
+  it("a mouse-selected row keeps the keyboard: the field takes the focus back", () => {
+    const { container } = mountComposer({ registryItems: OTHERS });
+    const field = input(container);
+    typeText(field, "#про");
+    const row = menuRows(container)[0]!;
+    act(() => {
+      row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      row.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    // The insert landed AND the keyboard stayed on the field (the menu
+    // button unmounts; without the fix the focus dropped to body).
+    expect(field.value).toBe("#Прошлый кейс ");
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("hovering a row moves the highlight (the pointer shares the grammar)", () => {
+    const { container } = mountComposer({ registryItems: OTHERS });
+    typeText(input(container), "#");
+    const rows = menuRows(container);
+    expect(rows[0]?.getAttribute("data-highlight")).toBe("true");
+    act(() => {
+      rows[1]?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(rows[1]?.getAttribute("data-highlight")).toBe("true");
+    expect(rows[0]?.getAttribute("data-highlight")).toBeNull();
   });
 
   it("# fuzzy-searches the loaded registry and excludes the open session", () => {

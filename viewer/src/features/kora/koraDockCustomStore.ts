@@ -62,6 +62,33 @@ function seedAlias(sessionId: string): void {
   aliases.set(sessionId, persisted ?? "");
 }
 
+/**
+ * Seed the alias keys for a BATCH of session ids (В5 polish, В4 review):
+ * the dock's SEARCH reads the map directly, while the lazy seed above
+ * fires only when a row renders — sessions inside CLOSED groups never
+ * render a row, so their persisted aliases never seeded and the search
+ * missed them. The dock seeds its LOADED slice eagerly instead. Returns
+ * true when the map learned anything new (one notify for the whole batch —
+ * the subscribers re-render once, with the complete map). The snapshot is
+ * REPLACED, not mutated — a stable-then-new reference is the only thing
+ * useSyncExternalStore reacts to.
+ */
+export function seedKoraDockAliases(sessionIds: readonly string[]): boolean {
+  let changed = false;
+  let next = aliases;
+  for (const sessionId of sessionIds) {
+    if (next.has(sessionId)) continue;
+    if (!changed) next = new Map(aliases);
+    next.set(sessionId, readKoraAlias(sessionId) ?? "");
+    changed = true;
+  }
+  if (changed) {
+    aliases = next;
+    notify();
+  }
+  return changed;
+}
+
 function notify(): void {
   for (const fn of [...listeners]) fn();
 }

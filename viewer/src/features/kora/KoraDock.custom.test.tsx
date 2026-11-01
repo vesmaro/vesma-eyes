@@ -52,10 +52,14 @@ const MODEL = buildKoraTree(KORA_FIXTURE_SESSIONS, EXECUTORS);
 
 const mountedRoots: Root[] = [];
 
-function mountDock(): { container: HTMLElement; root: Root } {
-  // The TIMELINE view: one flat list — every row reachable without
-  // unfolding a group (the customization tests hide rows one by one).
-  localStorage.setItem("vesmaro.koraDockView", "timeline");
+function mountDock(view: "work" | "host" | "timeline" = "timeline"): {
+  container: HTMLElement;
+  root: Root;
+} {
+  // The TIMELINE view by default: one flat list — every row reachable
+  // without unfolding a group (the customization tests hide rows one by
+  // one). The WORK view is opt-in (the closed-group seeding test).
+  localStorage.setItem("vesmaro.koraDockView", view);
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -302,5 +306,102 @@ describe("KoraDock customization (В4)", () => {
       "Не сохранилось — хранилище браузера недоступно",
     );
     spy.mockRestore();
+  });
+
+  // ── В5 polish (the В4 review P3s) ────────────────────────────────────
+
+  it("a pinned session's two instances keep unique menu ids; the menus never alias", () => {
+    const { container } = mountDock();
+    rowAction(container, "pin");
+    // The same session renders TWICE (the pin-section shelf + its view
+    // row): the per-instance ids must be unique — the id-from-session-id
+    // made them collide (an ambiguous aria-controls, aliased click-outside).
+    const markers = [...container.querySelectorAll("[data-kora-row-menu]")].map((el) =>
+      el.getAttribute("data-kora-row-menu"),
+    );
+    expect(new Set(markers).size).toBe(markers.length);
+    // Open the pin-section instance's menu, then press the view row of the
+    // SAME session (the timeline sorts it freshest-first): exactly ONE
+    // panel stays open — no cross-instance aliasing.
+    const triggers = container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="kora-dock-row-menu"]',
+    );
+    expect(triggers.length).toBeGreaterThanOrEqual(2);
+    act(() => {
+      triggers[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.querySelectorAll('[data-testid="kora-dock-row-menu-panel"]')).toHaveLength(1);
+    act(() => {
+      triggers[1]!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    act(() => {
+      triggers[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.querySelectorAll('[data-testid="kora-dock-row-menu-panel"]')).toHaveLength(1);
+  });
+
+  it("a persisted alias stays searchable while its group is closed (the eager seed)", () => {
+    // The alias arrives from STORAGE (the reload shape) — it never passed
+    // through the store this visit, and the session's group is CLOSED: no
+    // row renders, the lazy per-row seed would never fire, the search used
+    // to miss its own alias.
+    const target = KORA_FIXTURE_SESSIONS[0]!;
+    localStorage.setItem(`vesmaro.koraAlias:${target.id}`, "зазубренное-имя");
+    resetKoraDockCustomForTests();
+    const { container } = mountDock("work");
+    // Close every open group — the precondition: zero rows rendered.
+    for (const button of [
+      ...container.querySelectorAll<HTMLButtonElement>('button[aria-expanded="true"]'),
+    ]) {
+      act(() => {
+        button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+    }
+    expect(sessionRows(container)).toHaveLength(0);
+    const search = container.querySelector<HTMLInputElement>("input[type='search']");
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(search!, "зазубренное");
+      search!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // The honest counter reads the same filter the rows do: the alias is
+    // found even though no row ever rendered this visit (the row itself
+    // sits behind the closed group — the В1 view discipline, not В4's).
+    expect(container.textContent).toContain("найдено: 1");
+    expect(container.textContent).not.toContain("найдено: 0");
+  });
+
+  it("an IME composition keeps the rename keys: Enter confirms the candidate, not the alias", () => {
+    const { container } = mountDock();
+    rowAction(container, "rename");
+    const field = container.querySelector<HTMLInputElement>(
+      '[data-testid="kora-dock-rename-input"]',
+    );
+    expect(field).not.toBeNull();
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(field!, "частично");
+      field!.dispatchEvent(new Event("input", { bubbles: true }));
+      // The composition-confirm Enter (CJK input): the form must NOT
+      // commit mid-composition.
+      const composing = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(composing, "isComposing", { value: true });
+      field!.dispatchEvent(composing);
+    });
+    // Still renaming, nothing written — the composition kept its Enter.
+    expect(
+      container.querySelector('[data-testid="kora-dock-rename-input"]'),
+    ).not.toBeNull();
+    expect(aliasStored()).toBeNull();
   });
 });

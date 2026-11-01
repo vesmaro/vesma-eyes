@@ -285,7 +285,15 @@ export function KoraComposer({
     if (pending === null) return;
     pendingCaretRef.current = null;
     const el = inputRef.current;
-    if (el !== null) el.setSelectionRange(pending, pending);
+    if (el !== null) {
+      // В5 polish (В4 review): a MOUSE-selected row leaves the focus on the
+      // menu button — which unmounts with the menu, dropping the keyboard
+      // to body (typing goes nowhere after a pick). The field takes the
+      // focus back before the caret moves; a keyboard accept is a no-op
+      // here (the focus is already in the field).
+      el.focus();
+      el.setSelectionRange(pending, pending);
+    }
     setCaret((current) => (current === pending ? current : pending));
   });
 
@@ -408,6 +416,12 @@ export function KoraComposer({
   // instance. A zero-activatable panel never intercepts — the keyboard
   // falls through honestly.
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // В5 polish (В4 review): a keydown during an IME composition (CJK
+    // input) serves the composition itself — Enter CONFIRMS the candidate,
+    // arrows page it. Reading those keys as accept/send/dismiss fired the
+    // draft mid-composition. No preventDefault: the composition keeps the
+    // key (keyCode 229 is the legacy WebKit composition signal).
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (menuActive && token !== null) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
@@ -443,15 +457,25 @@ export function KoraComposer({
 
   // The honest per-symbol notes: the EMPTY fact (a zero-match / an absent
   // source) and the always-on footer (what the menu reads from). No state
-  // invents data — the notes name the real sources.
+  // invents data — the notes name the real sources. В5 polish (В4 review):
+  // the @ note no longer conflates its two honest facts — a REPORTED cwd
+  // with a non-matching typed body reads «нет совпадений»; only a session
+  // without a cwd claims the catalog is not reported.
   const emptyNoteKey =
     token?.symbol === "@"
-      ? "kora.composer.symAtEmpty"
+      ? typeof session.cwd === "string" && session.cwd.length > 0
+        ? "kora.composer.symAtNoMatch"
+        : "kora.composer.symAtEmpty"
       : token?.symbol === "#"
         ? "kora.composer.symHashEmpty"
         : token?.symbol === "$"
           ? "kora.composer.symDollarEmpty"
           : "kora.composer.symSlashUnknown";
+  // В5 polish (В4 review): the @ hints appear ON INPUT, not preemptively —
+  // a bare «@» (no typed body yet) seeds nothing, the panel stays closed
+  // (the koraComposerSymbols guard returns zero rows; rendering an
+  // informational panel over zero input would pretend a search happened).
+  const atAwaitingInput = token?.symbol === "@" && token.body.length === 0;
   const footerNoteKey =
     token?.symbol === "@"
       ? "kora.composer.symAtNote"
@@ -500,7 +524,7 @@ export function KoraComposer({
          * no menu roles); a zero-activatable panel is informational only.
          * «!» is not in the closed trigger set — a draft with «!» opens
          * nothing (the anti-argv pin, ADR-0019). */}
-        {token !== null && !dismissedThisToken ? (
+        {token !== null && !dismissedThisToken && !atAwaitingInput ? (
           <div
             data-testid="kora-symbol-menu"
             role="group"
@@ -520,6 +544,10 @@ export function KoraComposer({
                     data-testid="kora-symbol-row"
                     data-highlight={index === highlight || undefined}
                     onClick={() => applySuggestion(row.suggestion)}
+                    // В5 polish (В4 review): the pointer drives the highlight
+                    // too (the autocomplete grammar — arrows and the mouse
+                    // share one highlighted row, Enter/click accepts it).
+                    onMouseEnter={() => setHighlightState({ key: tokenKey, index })}
                     className={cn(
                       "flex w-full items-baseline gap-2 px-3 py-2 text-left text-xs",
                       "focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-iris-bright",
@@ -543,6 +571,7 @@ export function KoraComposer({
                     data-highlight={index === highlight || undefined}
                     aria-disabled={!row.enabled || undefined}
                     onClick={() => activateRow(row)}
+                    onMouseEnter={() => setHighlightState({ key: tokenKey, index })}
                     className={cn(
                       "flex w-full items-baseline gap-2 px-3 py-2 text-left font-mono text-xs",
                       "focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-iris-bright",
