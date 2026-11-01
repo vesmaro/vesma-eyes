@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   Check,
@@ -833,7 +833,12 @@ function DockSessionRow({
   const pinned = pins.includes(session.id);
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const menuId = `kora-dock-row-menu-${session.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+  // В5 polish (В4 review): the id is PER-INSTANCE (React useId) — one
+  // session can render TWICE (the pin-section shelf AND its view row), and
+  // the id-from-session-id made the two instances share one DOM id: an
+  // ambiguous aria-controls target and click-outside aliasing between the
+  // instances' menus (opening one did not close the other).
+  const menuId = useId();
 
   // Click-outside + Escape close the row menu; focus returns to the
   // trigger (the SelectorButton disclosure contract: the focus never
@@ -1018,7 +1023,9 @@ function DockRenameForm({
   const t = useT();
   const current = useKoraDockAlias(session.id);
   const [value, setValue] = useState(current ?? "");
-  const inputId = `kora-dock-rename-${session.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+  // В5 polish (В4 review): per-instance id (React useId) — the rename form
+  // can coexist with the same session's other instance (pin-section + row).
+  const inputId = useId();
   const submit = (): void => {
     setKoraDockAlias(session.id, value);
     onDone();

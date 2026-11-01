@@ -306,6 +306,36 @@ describe("KoraDock customization (В4)", () => {
 
   // ── В5 polish (the В4 review P3s) ────────────────────────────────────
 
+  it("a pinned session's two instances keep unique menu ids; the menus never alias", () => {
+    const { container } = mountDock();
+    rowAction(container, "pin");
+    // The same session renders TWICE (the pin-section shelf + its view
+    // row): the per-instance ids must be unique — the id-from-session-id
+    // made them collide (an ambiguous aria-controls, aliased click-outside).
+    const markers = [...container.querySelectorAll("[data-kora-row-menu]")].map((el) =>
+      el.getAttribute("data-kora-row-menu"),
+    );
+    expect(new Set(markers).size).toBe(markers.length);
+    // Open the pin-section instance's menu, then press the view row of the
+    // SAME session (the timeline sorts it freshest-first): exactly ONE
+    // panel stays open — no cross-instance aliasing.
+    const triggers = container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="kora-dock-row-menu"]',
+    );
+    expect(triggers.length).toBeGreaterThanOrEqual(2);
+    act(() => {
+      triggers[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.querySelectorAll('[data-testid="kora-dock-row-menu-panel"]')).toHaveLength(1);
+    act(() => {
+      triggers[1]!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    act(() => {
+      triggers[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.querySelectorAll('[data-testid="kora-dock-row-menu-panel"]')).toHaveLength(1);
+  });
+
   it("an IME composition keeps the rename keys: Enter confirms the candidate, not the alias", () => {
     const { container } = mountDock();
     rowAction(container, "rename");
