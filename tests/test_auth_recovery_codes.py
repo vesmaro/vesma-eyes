@@ -23,6 +23,7 @@ Pinned contract (server docstrings are the normative text):
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -32,7 +33,8 @@ from server.security import RateLimiter, generate_recovery_codes, \
 
 PASSWORD = "parol-12345678"
 MEMBER_PASSWORD = "parol-member-1"
-# 36-char alphanumeric minus the look-alikes 0/O/1/I (casefolded input).
+# 32-char alphanumeric ([0-9a-z] minus the look-alikes 0/O/1/i/o,
+# casefolded input) — 12 chars per code = 2^60.
 ALPHABET = "23456789abcdefghjklmnpqrstuvwxyz"
 CODE_RE = re.compile(r"^[2-9abcdefghjklmnpqrstuvwxyz]{4}"
                      r"-[2-9abcdefghjklmnpqrstuvwxyz]{4}"
@@ -249,7 +251,46 @@ class TestGeneration:
         assert r.status_code == 403
         assert r.json()["detail"] == REFUSED_DETAIL
         assert len(calls) == 1, "dummy verify burned for the ghost target"
+
+    def test_ui_leg_wrong_reauth_401_and_audited(self, client, app_module):
+        """Cascade P1-1: the ui leg verifies the re-auth too — a live ui
+        cookie with a WRONG password is a 401 (the token admits to the
+        surface, the password proves the caller KNOWS the account),
+        with the same persistent audit as the session leg."""
+        assert _register(client).status_code == 201
+        assert _ui_login(client, app_module).status_code == 200
+        r = _generate(client, username="owner",
+                      password="totally-wrong-pass")
+        assert r.status_code == 401
+        assert r.json()["detail"] == "current password is incorrect"
+        rows = [row for row in _auth_log(app_module)
+                if row["action"] == "auth.recovery_codes.failed"]
+        assert len(rows) == 1
+        assert "owner" in rows[0]["detail"]
+        assert "totally-wrong-pass" not in rows[0]["detail"]
+
+    def test_ui_leg_equalizer_one_verify_per_outcome(self, client,
+                                                     app_module,
+                                                     monkeypatch):
+        """Cascade P1-1 equalizer pin: EVERY ui-leg outcome — success,
+        wrong re-auth, existence-neutral 403 — burns EXACTLY one scrypt
+        verify; a shape 422 burns zero."""
+        assert _register(client).status_code == 201
+        assert _ui_login(client, app_module).status_code == 200
+        calls = _counting_verify(app_module, monkeypatch)
+        assert _generate(client, username="ghost").status_code == 403
+        assert len(calls) == 1, "ghost 403: the dummy verify"
         calls.clear()
+        assert _generate(client, username="owner",
+                         password="totally-wrong-pass").status_code == 401
+        assert len(calls) == 1, "wrong re-auth: the real verify"
+        calls.clear()
+        assert _generate(client, username="owner").status_code == 200
+        assert len(calls) == 1, "success: exactly one verify"
+        calls.clear()
+        assert client.post("/api/auth/recovery-codes",
+                           json={"username": "ghost"}).status_code == 422
+        assert len(calls) == 0, "no credential offered — nothing to verify"
 
     def test_ui_leg_member_target_403(self, client, app_module,
                                       monkeypatch):
@@ -554,6 +595,86 @@ class TestRecoveryLogin:
         assert app_module.store.consume_recovery_code(rows[0]["id"]) is False
         assert len(app_module.store.active_recovery_code_hashes(
             account_id)) == 9
+
+    def test_exhausted_set_neutral_401_and_equalizer(self, client,
+                                                     app_module,
+                                                     monkeypatch):
+        """QA P3-1: a fully consumed set leaves NO oracle — the 11th
+        presentation of an already-used code is the same neutral 401,
+        status reads {generated_at: '', remaining: 0}, and the equalizer
+        still burns exactly ten slots (checked=0: all dummy). The login
+        limiter is widened — this test walks 11 code logins."""
+        monkeypatch.setattr(app_module, "_auth_login_ip_limiter",
+                            RateLimiter(100, 60.0))
+        assert _register(client).status_code == 201
+        codes = _generate(client).json()["codes"]
+        for code in codes:
+            assert _login_by_code(client, "owner", code).status_code == 200
+        assert _status(client).json() == {"generated_at": "", "remaining": 0}
+        calls = _counting_verify(app_module, monkeypatch)
+        r = _login_by_code(client, "owner", codes[0])
+        assert r.status_code == 401
+        assert r.json()["detail"] == CODE_401_DETAIL
+        assert len(calls) == 10, "exhausted set: all ten slots dummy"
+
+    def test_login_429_carries_retry_after(self, client, app_module,
+                                           monkeypatch):
+        """Cascade P3-1: the login 429s carry the Retry-After hint like
+        the neighboring credential surfaces (password change /
+        recovery generation)."""
+        monkeypatch.setattr(app_module, "_auth_login_ip_limiter",
+                            RateLimiter(1, 60.0))
+        assert _register(client).status_code == 201
+        assert _login(client).status_code == 200
+        r = _login(client)
+        assert r.status_code == 429
+        assert "per client" in r.json()["detail"]
+        assert int(r.headers["Retry-After"]) >= 1
+
+
+# --------------------------------- password reset kills the codes (cascade P1-2)
+class TestPasswordChangeInvalidation:
+    """Cascade P1-2 (OWASP ASVS V2.5/V3.3): a credential reset must not
+    leave backup credentials alive — BOTH legs of POST /api/auth/password
+    invalidate the account's active recovery-code set in the SAME
+    transaction as the new hash, and the audit row carries the count."""
+
+    def test_own_password_change_invalidates_codes(self, client, app_module):
+        assert _register(client).status_code == 201
+        codes = _generate(client).json()["codes"]
+        assert client.post(
+            "/api/auth/password",
+            json={"new_password": "parol-rotated-99",
+                  "current_password": PASSWORD}).status_code == 204
+        r = _login_by_code(client, "owner", codes[0])
+        assert r.status_code == 401
+        assert r.json()["detail"] == CODE_401_DETAIL
+        assert _status(client).json() == {"generated_at": "", "remaining": 0}
+        rows = [row for row in _auth_log(app_module)
+                if row["action"] == "auth.password.changed"]
+        assert len(rows) == 1
+        assert json.loads(rows[0]["detail"])["invalidated"] == 10
+        # the reset must not lock the owner OUT of the feature: the fresh
+        # password mints a fresh set
+        assert _login(client, password="parol-rotated-99").status_code == 200
+        assert _generate(client,
+                         password="parol-rotated-99").status_code == 200
+
+    def test_ui_recovery_leg_invalidates_codes(self, client, app_module):
+        assert _register(client).status_code == 201
+        codes = _generate(client).json()["codes"]
+        assert _ui_login(client, app_module).status_code == 200
+        assert client.post(
+            "/api/auth/password",
+            json={"username": "owner",
+                  "new_password": "parol-recovered-7"}).status_code == 204
+        assert _login_by_code(client, "owner", codes[5]).status_code == 401
+        assert _status(client, "owner").json() == {
+            "generated_at": "", "remaining": 0}
+        rows = [row for row in _auth_log(app_module)
+                if row["action"] == "auth.password.recovery"]
+        assert len(rows) == 1
+        assert json.loads(rows[0]["detail"])["invalidated"] == 10
 
 
 # ---------------------------------------------------------------- status

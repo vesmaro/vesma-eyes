@@ -57,7 +57,13 @@ def fresh_password_state(app_module, monkeypatch, client):
                  "_auth_register_ip_limiter",
                  "_auth_register_global_limiter",
                  "_auth_password_ip_limiter",
-                 "_auth_password_global_limiter"):
+                 "_auth_password_global_limiter",
+                 # QA P2-2 (cascade): the session-scoped ui-token VERIFY
+                 # limiter must be isolated too — this file's _ui_login
+                 # calls would otherwise drain the shared 10/60s budget
+                 # and 429 the NEXT test file's ui-token logins.
+                 "_auth_verify_ip_limiter",
+                 "_auth_verify_global_limiter"):
         monkeypatch.setattr(
             app_module, name,
             RateLimiter(limit=getattr(app_module, name).limit,
@@ -409,7 +415,10 @@ class TestAudit:
                 if r["action"] == "auth.password.changed"]
         assert len(rows) == 1
         payload = json.loads(rows[0]["detail"])
-        assert payload == {"username": "owner", "ip": "testclient"}
+        # invalidated: recovery-codes cascade P1-2 — the count of active
+        # codes killed by the reset (0 here: none were minted).
+        assert payload == {"username": "owner", "ip": "testclient",
+                           "invalidated": 0}
         assert PASSWORD not in rows[0]["detail"]
         assert NEW_PASSWORD not in rows[0]["detail"]
 
@@ -423,7 +432,9 @@ class TestAudit:
                 if r["action"] == "auth.password.recovery"]
         assert len(rows) == 1
         payload = json.loads(rows[0]["detail"])
-        assert payload == {"username": "owner", "ip": "testclient"}
+        # invalidated: recovery-codes cascade P1-2 (see the change pin).
+        assert payload == {"username": "owner", "ip": "testclient",
+                           "invalidated": 0}
         assert NEW_PASSWORD not in rows[0]["detail"]
 
     def test_wrong_current_audited_like_login(self, client, app_module):

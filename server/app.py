@@ -11457,7 +11457,7 @@ async def register_account(body: AccountRegisterIn, request: Request,
                              "bounds violated, unknown keys"},
         429: {"description": "rate limit exceeded (10/60s per client + "
                              "60/60s board-wide) — ONE budget for both "
-                             "credentials"},
+                             "credentials; Retry-After set (cascade P3-1)"},
     },
 )
 async def login_account(body: AccountLoginIn, request: Request,
@@ -11484,18 +11484,30 @@ async def login_account(body: AccountLoginIn, request: Request,
     password nor the recovery code ever appears in any log or response."""
     client_ip = request.client.host if request.client else "unknown"
     if not _auth_login_ip_limiter.acquire(client_ip):
+        # P3-1 (cascade): Retry-After for parity with the other
+        # credential surfaces (password change / recovery generation) —
+        # the FE retry timer and honest clients key on it.
+        retry_after = max(_auth_login_ip_limiter.retry_after(client_ip), 1)
+        logging.getLogger("vesmaro.auth").warning(
+            "login rate limit exceeded client=%s retry_after=%ss",
+            client_ip, retry_after)
         raise HTTPException(
             429,
             f"login rate limit exceeded "
             f"({_AUTH_LOGIN_RATE_LIMIT} per "
             f"{_AUTH_LOGIN_RATE_WINDOW:.0f}s per client)",
+            headers={"Retry-After": str(retry_after)},
         )
     if not _auth_login_global_limiter.acquire("global"):
+        retry_after = max(_auth_login_global_limiter.retry_after("global"), 1)
+        logging.getLogger("vesmaro.auth").warning(
+            "login global rate limit exceeded retry_after=%ss", retry_after)
         raise HTTPException(
             429,
             f"login rate limit exceeded "
             f"({_AUTH_LOGIN_GLOBAL_RATE_LIMIT} per "
             f"{_AUTH_LOGIN_GLOBAL_WINDOW:.0f}s board-wide)",
+            headers={"Retry-After": str(retry_after)},
         )
     if (body.password is None) == (body.recovery_code is None):
         raise HTTPException(
@@ -11656,7 +11668,11 @@ async def change_account_password(body: AccountPasswordIn,
     (cascade F2); no password VALUE ever reaches a log or a response
     (the global 422 handler strips field echoes). Success is a bare 204 —
     the parallel FE password dialog keys on it. Existing sessions are NOT
-    revoked by a change (no server-side session sweep in this slice)."""
+    revoked by a change (no server-side session sweep in this slice);
+    the account's ACTIVE RECOVERY-CODE SET is — a credential reset must
+    not leave backup credentials alive (cascade P1-2, ASVS V2.5/V3.3,
+    invalidated-in-the-same-transaction; the audit row carries the
+    count)."""
     client_ip = request.client.host if request.client else "unknown"
     log = logging.getLogger("vesmaro.auth")
     if not _auth_password_ip_limiter.acquire(client_ip):
@@ -11839,18 +11855,22 @@ def _recovery_admission(request: Request) -> tuple[bool, dict[str, Any] | None]:
 async def generate_account_recovery_codes(
         body: RecoveryCodesGenerateIn, request: Request) -> RecoveryCodesOut:
     """Mint a fresh recovery-code set (auth-recovery-codes card). The
-    re-auth is NON-NEGOTIABLE on every leg: ``body.password`` is verified
-    against the target account's CURRENT hash — always exactly one scrypt
-    verify per outcome (the login's dummy-equalizer discipline; an
-    existence-neutral 403 target burns the dummy verify, so a missing
-    name is time-indistinguishable from a real one).
+    re-auth is NON-NEGOTIABLE on every leg (cascade P1-1: the ui leg
+    verifies too — the ui token admits the owner to the surface, the
+    password proves the caller KNOWS the account): ``body.password`` is
+    verified against the target account's CURRENT hash on BOTH legs, and
+    every credential-bearing outcome burns EXACTLY one scrypt verify
+    (the login's dummy-equalizer discipline; an existence-neutral 403
+    target has no real hash to verify against and burns the dummy, so a
+    missing name is time-indistinguishable from a real one).
 
     Legs, by the ADR 0014 Ф2 determinism rule (no fallbacks): header
     present → ui bearer ONLY; else ``vesmaro_ui`` cookie first (the owner
     plumbing leg — names the account via ``username``, role=owner only,
-    the /api/auth/password recovery-leg gate); else the ``vesmaro_auth``
-    session (own account; a foreign ``username`` is a 403 AFTER the
-    credential check — wrong-password + foreign name answers 401).
+    the /api/auth/password recovery-leg gate, wrong re-auth → 401
+    mirrored from the session leg); else the ``vesmaro_auth`` session
+    (own account; a foreign ``username`` is a 403 AFTER the credential
+    check — wrong-password + foreign name answers 401).
 
     Generation IS rotation: the previous active set is stamped used_at in
     the same transaction that inserts the fresh hashes (a crash can never
@@ -11901,6 +11921,16 @@ async def generate_account_recovery_codes(
             verify_password(body.password, _DUMMY_PASSWORD_HASH)
             log.info("recovery codes refused username=%s", target)
             raise HTTPException(403, _RECOVERY_REFUSED_DETAIL)
+        # The re-auth binds the ui leg too (cascade P1-1): the ui token
+        # admits the OWNER to the surface, the password proves the
+        # caller KNOWS the account — minting backup credentials on a
+        # wrong re-auth is exactly the drive-by the re-auth exists to
+        # stop. Mirrors the session leg: persistent audit + neutral 401.
+        if not verify_password(body.password, account["password_hash"]):
+            store.note_auth_password_failed(
+                target, client_ip,
+                action="auth.recovery_codes.failed")
+            raise HTTPException(401, "current password is incorrect")
     else:
         assert session is not None
         account = store.get_account(session["account_id"])

@@ -4549,13 +4549,27 @@ class Store:
         password material (mask_secrets keeps a Bearer-shaped value from
         poisoning the journal). server_log, NOT the events table (open SSE
         feed — see note_auth_login_failed). False = the account row is
-        already gone (the caller fails closed)."""
+        already gone (the caller fails closed).
+
+        Cascade P1-2 (OWASP ASVS V2.5/V3.3): a credential reset must not
+        leave backup credentials alive — BOTH legs of POST /api/auth/password
+        therefore INVALIDATE the account's active recovery-code set in this
+        same transaction (used_at stamp on every still-active row; a
+        compromised-password cleanup never has to remember to rotate codes
+        by hand). The audit row carries the ``invalidated`` count so the
+        trail shows the cleanup happened; regeneration mints a fresh set
+        from scratch."""
         with self._lock, self._conn() as db:
             cur = db.execute(
                 "UPDATE accounts SET password_hash=? WHERE id=?",
                 (password_hash, account_id))
+            invalidated = db.execute(
+                "UPDATE recovery_codes SET used_at=? "
+                "WHERE account_id=? AND used_at=''",
+                (_now(), account_id)).rowcount
             self._auth_audit(db, action,
-                             {"username": username[:64], "ip": ip[:64]})
+                             {"username": username[:64], "ip": ip[:64],
+                              "invalidated": invalidated})
         return cur.rowcount == 1
 
     def note_auth_password_failed(self, username: str, ip: str,
