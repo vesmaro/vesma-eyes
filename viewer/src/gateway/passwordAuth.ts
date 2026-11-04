@@ -273,7 +273,16 @@ export class PasswordAuthClient {
       });
     }
     if (response.ok) {
-      return (await response.json()) as RecoveryCodesResult;
+      // A 200 with a non-JSON body is the deploy-lag signature (an older
+      // unit answers an unknown /api path with the SPA catch-all at 200) —
+      // one honest transport verdict, never a bare SyntaxError.
+      try {
+        return (await response.json()) as RecoveryCodesResult;
+      } catch {
+        throw new ApiError(response.status, "recovery codes response was not JSON", {
+          url: buildUrl(this.baseUrl, "/auth/recovery-codes"),
+        });
+      }
     }
     if (response.status === 429) {
       const raw = response.headers.get("Retry-After");

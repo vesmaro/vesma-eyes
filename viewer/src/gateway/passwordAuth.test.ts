@@ -205,6 +205,18 @@ describe("PasswordAuthClient.generateRecoveryCodes (POST /auth/recovery-codes)",
     expect((error as PasswordRateLimitedError).retryAfterSeconds).toBe(45);
   });
 
+  it("a 200 with a non-JSON body (deploy lag: SPA catch-all) is an honest ApiError, not a SyntaxError", async () => {
+    const { client } = makeClient([
+      new Response("<!doctype html><html><body>spa</body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    ]);
+    await expect(
+      client.generateRecoveryCodes({ password: "tekushchiy-parol-123" }),
+    ).rejects.toMatchObject({ status: 200, message: "recovery codes response was not JSON" });
+  });
+
   it("403 keeps the existence-neutral detail (missing name ≡ non-owner ≡ foreign name)", async () => {
     const { client } = makeClient([
       jsonResponse({ detail: "recovery codes are owner-only" }, 403),
