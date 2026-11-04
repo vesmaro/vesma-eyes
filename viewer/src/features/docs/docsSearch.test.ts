@@ -51,12 +51,22 @@ describe("bodyToText banner slicing (P2-1)", () => {
 });
 
 describe("search index carries no banners (real corpus gate)", () => {
-  it("no indexed body text matches GENERATED/sync_docs, and snippets stay clean", async () => {
+  it("no indexed body text matches GENERATED/sync_docs on non-api pages, and snippets stay clean", async () => {
     const index = await loadSearchIndex("ru");
     expect(index.entries.length, "sanity: the ru corpus is indexed").toBeGreaterThan(10);
 
-    // No body token may prefix-match the banner tokens…
-    expect(searchDocs(index, "GENERATED"), "query: GENERATED").toEqual([]);
+    // No body token may prefix-match the banner tokens… scoped to non-api
+    // pages: generated_at is a legitimate API field name (RecoveryCodeStatusOut,
+    // recovery-codes card, release train 1.99.0), not a banner — the lowercase
+    // field vocabulary of generated API reference pages prefix-matches the
+    // banner query by design. Banner protection itself stays corpus-wide via
+    // the UPPERCASE literal assertions below (2-3): a real GENERATED/sync_docs
+    // banner is uppercase and still fails this test on ANY page, api included.
+    // (test contract change, TL ruling A)
+    const bannerPrefixMatches = searchDocs(index, "GENERATED").filter(
+      (entry) => !entry.slug.startsWith("api/"),
+    );
+    expect(bannerPrefixMatches, "query: GENERATED").toEqual([]);
     for (const entry of index.entries) {
       expect(
         entry.bodyText.includes("GENERATED"),
