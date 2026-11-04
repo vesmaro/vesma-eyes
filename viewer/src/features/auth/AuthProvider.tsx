@@ -142,6 +142,22 @@ export function AuthProvider({
         void refetchAfterLogin(queryClient);
         return user;
       },
+      async loginWithRecoveryCode(username, recoveryCode) {
+        // The recovery-code leg rides the SAME discipline verbatim: the
+        // mnk_ machine stays out (a wrong CODE must not open the vesma
+        // overlay either), the form owns pending/verdict. One credential by
+        // contract — the caller passes either a password or a code, never
+        // both (the form switch guarantees the shape).
+        const result = await passwordClient.loginWithRecoveryCode(username, recoveryCode);
+        const user: PasswordUser = {
+          username: result.username,
+          role: result.role,
+        };
+        setPasswordUser(user);
+        // Session established — retry the queries that 401'd earlier.
+        void refetchAfterLogin(queryClient);
+        return user;
+      },
       async registerAccount(username, password) {
         const result = await passwordClient.register(username, password);
         const user: PasswordUser = {

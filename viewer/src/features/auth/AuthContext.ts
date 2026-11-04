@@ -30,6 +30,15 @@ export interface AuthContextValue {
    */
   loginWithPassword: (username: string, password: string) => Promise<PasswordUser>;
   /**
+   * auth-recovery-codes: sign-in with a one-time recovery code
+   * (`POST /api/auth/login` body `{username, recovery_code}` — EXACTLY ONE
+   * credential by server contract). The SAME session cookie rides the
+   * response as on the password leg; resolves with the confirmed person,
+   * rejects with the wire error (the same neutral 401 / 429 / …) for the
+   * form's verdict.
+   */
+  loginWithRecoveryCode: (username: string, recoveryCode: string) => Promise<PasswordUser>;
+  /**
    * ME-080: account creation (`POST /api/auth/register`) — success IS a
    * sign-in (the cookie rides the same response); resolves with the new
    * account, rejects with the wire error (409 taken / 403 closed / …).
