@@ -29,6 +29,7 @@ import ipaddress
 import math
 import os
 import re
+import secrets
 import socket
 import threading
 import time
@@ -115,6 +116,48 @@ def verify_password(password: str, encoded: str) -> bool:
 
 class ValidationError(ValueError):
     """Input rejected at the API boundary; must surface as HTTP 422."""
+
+
+# ---------------------------------------------------------- recovery codes
+# ME-080 recovery leg (one-time login codes). The codes are RANDOM 60-bit
+# secrets, but they still hash through the SAME scrypt envelope as
+# passwords (hash_password/verify_password above) — one audited hash path
+# for the whole module, and a leaked board.db buys an attacker 2^60 scrypt
+# work per code. The alphabet drops the look-alikes (0/O/1/I; input is
+# casefolded, so uppercase look-alikes map onto the excluded letters) —
+# 32 chars, 4 groups of 4 ('xxxx-xxxx-xxxx').
+_RECOVERY_CODE_ALPHABET = "23456789abcdefghjklmnpqrstuvwxyz"   # 32 chars
+_RECOVERY_CODE_LEN = 12                                        # 32^12 = 2^60
+
+
+def generate_recovery_codes(count: int = 10) -> list[str]:
+    """Mint ``count`` DISPLAY codes ``xxxx-xxxx-xxxx`` from the
+    look-alike-free 32-char alphabet (CSPRNG via ``secrets.choice``).
+    The display form is for EYES ONLY — it must never be stored or
+    hashed directly: verification hashes the ``normalize_recovery_code``
+    canonical form, so a code pasted without hyphens (or with stray
+    spaces, or in uppercase) still verifies. Never log the return value."""
+    codes: list[str] = []
+    for _ in range(count):
+        chars = "".join(secrets.choice(_RECOVERY_CODE_ALPHABET)
+                        for _ in range(_RECOVERY_CODE_LEN))
+        codes.append("-".join(chars[i:i + 4]
+                              for i in range(0, _RECOVERY_CODE_LEN, 4)))
+    return codes
+
+
+def normalize_recovery_code(raw: str) -> str | None:
+    """Canonical hash input for a pasted recovery code: lowercase,
+    hyphens/spaces stripped, exactly 12 chars over the alphabet. Returns
+    None when the shape is wrong — the CALLER treats that as a wrong
+    code (neutral 401), never a 422: a malformed guess must not get a
+    cheaper or more informative answer than a well-formed one."""
+    code = (raw or "").strip().lower().replace("-", "").replace(" ", "")
+    if len(code) != _RECOVERY_CODE_LEN:
+        return None
+    if any(ch not in _RECOVERY_CODE_ALPHABET for ch in code):
+        return None
+    return code
 
 
 # ----------------------------------------------------------------- token_ref

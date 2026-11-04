@@ -23,6 +23,7 @@ import re
 import secrets
 import sqlite3
 import tempfile
+import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -53,7 +54,9 @@ from .profiles import build_profile
 from .security import (
     RateLimiter,
     ValidationError,
+    generate_recovery_codes,
     hash_password,
+    normalize_recovery_code,
     validate_memory_url,
     validate_token_ref,
     verify_password,
@@ -11227,6 +11230,35 @@ def _registration_open() -> bool:
 # synthetic password, never a credential.
 _DUMMY_PASSWORD_HASH = hash_password("vesmaro-timing-equalizer-dummy")
 
+# Recovery codes (auth-recovery-codes card): set size IS the timing
+# equalizer width — every credential-bearing recovery-code login burns
+# exactly _RECOVERY_SET_SIZE scrypt verifies (real hashes while the
+# active set lasts, dummy slots after), so the remaining-count and the
+# code shape never leak through wall clock. The dummy envelope is minted
+# LAZILY on first recovery-leg use (unlike the import-time password
+# dummy): tests monkeypatch hash_password to a low-cost profile before
+# the first call, so the suite pays N=2^12, not the production N=2^15,
+# ten times per attempt; a double mint under a race is benign (either
+# envelope verifies False for every real code).
+_RECOVERY_SET_SIZE = 10
+_DUMMY_RECOVERY_CODE = "vesmaro-recovery-timing-equalizer-dummy-code"
+# The pad slot's supplied "guess" — deliberately NOT the dummy preimage,
+# so a dummy verify answers False (the result is discarded; the slot
+# exists purely to spend its scrypt work).
+_DUMMY_RECOVERY_GUESS = "vesmaro-recovery-timing-equalizer-guess"
+_dummy_recovery_hash_lock = threading.Lock()
+_dummy_recovery_hash_value = ""
+
+
+def _dummy_recovery_hash() -> str:
+    global _dummy_recovery_hash_value
+    if not _dummy_recovery_hash_value:
+        with _dummy_recovery_hash_lock:
+            if not _dummy_recovery_hash_value:
+                _dummy_recovery_hash_value = hash_password(
+                    _DUMMY_RECOVERY_CODE)
+    return _dummy_recovery_hash_value
+
 _USERNAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{2,31}$"
 
 
@@ -11243,11 +11275,21 @@ class AccountRegisterIn(BaseModel):
 
 class AccountLoginIn(BaseModel):
     """Login body: bounds only (no pattern on username — an unknown name
-    must reach the SAME neutral 401 as a wrong password, not a 422)."""
+    must reach the SAME neutral 401 as a wrong password, not a 422).
+    EXACTLY ONE credential rides the request — ``password`` OR
+    ``recovery_code`` (the recovery-code leg, auth-recovery-codes card).
+    Both/neither is a 422 raised by the HANDLER after the limiters (the
+    leg choice is a request-shape fact; the response carries no hint
+    about which credential, if either, would have been right).
+    ``recovery_code`` is bounds-only too (1..64: room for hyphenated or
+    space-grouped pastes) — a malformed code reaches the SAME neutral
+    401 as a wrong one, never a cheaper 422."""
     model_config = ConfigDict(extra="forbid")
 
     username: str = Field(min_length=1, max_length=32)
-    password: str = Field(min_length=1, max_length=512)
+    password: str | None = Field(default=None, min_length=1, max_length=512)
+    recovery_code: str | None = Field(default=None, min_length=1,
+                                      max_length=64)
 
 
 class AccountSessionOut(_ApiModel):
@@ -11398,17 +11440,48 @@ async def register_account(body: AccountRegisterIn, request: Request,
                              role=account["role"])
 
 
-@app.post("/api/auth/login")
+@app.post(
+    "/api/auth/login",
+    responses={
+        200: {"model": AccountLoginOut,
+              "description": "credentials verified; the vesmaro_auth "
+                             "session cookie is set"},
+        401: {"description": "neutral credential rejection — unknown "
+                             "username, wrong password, wrong/used/malformed "
+                             "recovery code are indistinguishable in status "
+                             "AND detail (timing is equalized separately: "
+                             "one scrypt verify on the password leg, exactly "
+                             "ten on the recovery-code leg)"},
+        422: {"description": "body outside the contract — not exactly one "
+                             "credential (password XOR recovery_code), "
+                             "bounds violated, unknown keys"},
+        429: {"description": "rate limit exceeded (10/60s per client + "
+                             "60/60s board-wide) — ONE budget for both "
+                             "credentials"},
+    },
+)
 async def login_account(body: AccountLoginIn, request: Request,
                         response: Response) -> AccountLoginOut:
-    """Password login (ME-080 §4): verifies at the door and opens the
-    ``vesmaro_auth`` session. The 401 is NEUTRAL by contract — unknown
-    username and wrong password are indistinguishable in status, detail
-    AND timing (the dummy-scrypt equalizer) — while the AUDIT trail
-    (server_log auth.login.failed, cascade F2) records every credential
-    rejection with the submitted username and IP, never the password.
-    Errors: 401 neutral, 429 on the flat limiters. The password never
-    appears in any log or response."""
+    """Password / recovery-code login (ME-080 §4 + the recovery-codes
+    card). Two credential legs through ONE endpoint and ONE limiter
+    budget (per-IP 10/60s + global 60/60s — a split budget would double
+    the guessing rate on the same door): ``{username, password}`` or
+    ``{username, recovery_code}``, never both.
+
+    The 401 is NEUTRAL by contract — unknown username, wrong password,
+    wrong/used/malformed recovery code are indistinguishable in status
+    and detail — while the AUDIT trail (server_log auth.login.failed,
+    cascade F2) records every credential rejection with the submitted
+    username and IP, never the credential itself. Timing: the password
+    leg burns exactly ONE scrypt verify per outcome (the dummy
+    equalizer); the recovery-code leg burns exactly TEN (one set size —
+    real hashes while the active set lasts, dummy slots after), so
+    remaining-count and code-shape never leak through wall clock. A
+    successful code login consumes its row via a DB-level CAS (two
+    concurrent presentations of the same code: exactly one session).
+    Success opens the SAME ``vesmaro_auth`` session as the password leg.
+    Errors: 401 neutral, 422 leg shape, 429 flat limiters. Neither the
+    password nor the recovery code ever appears in any log or response."""
     client_ip = request.client.host if request.client else "unknown"
     if not _auth_login_ip_limiter.acquire(client_ip):
         raise HTTPException(
@@ -11424,13 +11497,57 @@ async def login_account(body: AccountLoginIn, request: Request,
             f"({_AUTH_LOGIN_GLOBAL_RATE_LIMIT} per "
             f"{_AUTH_LOGIN_GLOBAL_WINDOW:.0f}s board-wide)",
         )
+    if (body.password is None) == (body.recovery_code is None):
+        raise HTTPException(
+            422,
+            "exactly one credential is required: password OR recovery_code",
+        )
     username = body.username.strip().lower()
     account = store.get_account_by_username(username)
+    if body.recovery_code is not None:
+        code = normalize_recovery_code(body.recovery_code)
+        dummy_hash = _dummy_recovery_hash()
+        matched_id: int | None = None
+        checked = 0
+        if account is not None and code is not None:
+            for row in store.active_recovery_code_hashes(
+                    account["id"])[:_RECOVERY_SET_SIZE]:
+                checked += 1
+                if verify_password(code, row["code_hash"]):
+                    matched_id = row["id"]
+                    break
+        for _ in range(_RECOVERY_SET_SIZE - checked):
+            # Dummy slots keep the scrypt count at TEN in every outcome
+            # (unknown user, malformed code, exhausted set included) —
+            # the same discipline as the password leg's dummy verify.
+            verify_password(
+                code if code is not None else _DUMMY_RECOVERY_GUESS,
+                dummy_hash)
+        consumed = (matched_id is not None
+                    and store.consume_recovery_code(matched_id))
+        if not consumed:
+            # Wrong code, used code, code from a rotated-out set, or the
+            # CAS loss of a concurrent double-presentation — one verdict.
+            store.note_auth_login_failed(username, client_ip)
+            raise HTTPException(401, "invalid username or recovery code")
+        assert account is not None  # matched_id implies the lookup hit
+        token = secrets.token_urlsafe(32)
+        store.create_auth_session(
+            token, account["id"],
+            ua=request.headers.get("User-Agent", ""), ip=client_ip,
+            ttl_s=_AUTH_COOKIE_MAX_AGE_S)
+        store.note_account_login(account["id"])
+        _set_auth_cookie(response, request, token)
+        logging.getLogger("vesmaro.auth").info(
+            "account login username=%s leg=recovery_code",
+            account["username"])
+        return AccountLoginOut(ok=True, username=account["username"],
+                               role=account["role"])
     if account is None:
-        verify_password(body.password, _DUMMY_PASSWORD_HASH)
+        verify_password(body.password or "", _DUMMY_PASSWORD_HASH)
         store.note_auth_login_failed(username, client_ip)
         raise HTTPException(401, "invalid username or password")
-    if not verify_password(body.password, account["password_hash"]):
+    if not verify_password(body.password or "", account["password_hash"]):
         store.note_auth_login_failed(username, client_ip)
         raise HTTPException(401, "invalid username or password")
     token = secrets.token_urlsafe(32)
@@ -11441,7 +11558,7 @@ async def login_account(body: AccountLoginIn, request: Request,
     store.note_account_login(account["id"])
     _set_auth_cookie(response, request, token)
     logging.getLogger("vesmaro.auth").info(
-        "account login username=%s", account["username"])
+        "account login username=%s leg=password", account["username"])
     return AccountLoginOut(ok=True, username=account["username"],
                            role=account["role"])
 
@@ -11620,6 +11737,249 @@ async def change_account_password(body: AccountPasswordIn,
         account["id"], hash_password(body.new_password),
         "auth.password.changed", account["username"], client_ip)
     log.info("password changed username=%s", account["username"])
+
+
+# -------------------------------------- recovery codes (auth-recovery-codes)
+# One-time login codes for an account (the "lost my password" second
+# factor). Design: POST /api/auth/recovery-codes mints a fresh set of
+# _RECOVERY_SET_SIZE codes behind a PASSWORD RE-AUTH (the session/ui
+# admission alone is not enough — a drive-by on an open tab must not be
+# able to mint backup credentials); the plaintext set exists exactly
+# ONCE, in that 200 response (the pairing-code §2.1 discipline); the DB
+# keeps only the scrypt envelopes; generation IS rotation — the previous
+# active set is invalidated in the same transaction. GET .../status
+# exposes {generated_at, remaining} and nothing else. Login via
+# POST /api/auth/login {username, recovery_code} rides the SAME limiter
+# budget and opens the SAME vesmaro_auth session as the password leg.
+# Hygiene: no code/hash ever reaches a log or any response after the one
+# generation body (the 422 handler strips field echoes globally); the
+# flat 10/60s + 60/60s budget is SHARED with the password-change
+# endpoint (both verify a current password at the door — one budget for
+# the class, no endpoint-split doubling of the guessing rate).
+_RECOVERY_REFUSED_DETAIL = "recovery codes refused for this username"
+
+
+class RecoveryCodesGenerateIn(BaseModel):
+    """POST /api/auth/recovery-codes body. ``password`` is the REQUIRED
+    re-auth (verified against the target account's current hash — the
+    endpoint is a credential surface). ``username`` is OPTIONAL and only
+    ever NAMES the target: the password-session leg defaults to self and
+    refuses a foreign name (existence-neutral 403); the ui-token leg
+    REQUIRES it — the ui token carries no account identity to default to
+    (the /api/auth/password recovery-leg rule). Bounds only, NO charset
+    pattern on username; BE-15: unknown keys are an honest 422."""
+    model_config = ConfigDict(extra="forbid")
+
+    username: str | None = Field(default=None, min_length=1, max_length=32)
+    password: str = Field(min_length=1, max_length=512)
+
+
+class RecoveryCodesOut(_ApiModel):
+    """The ONE response that ever carries plaintext codes. ``codes`` is
+    exactly _RECOVERY_SET_SIZE display strings 'xxxx-xxxx-xxxx'; the FE
+    shows them once and stores nothing — there is no read-back path."""
+    codes: list[str]
+    generated_at: str
+
+
+class RecoveryCodeStatusOut(_ApiModel):
+    """GET /api/auth/recovery-codes/status body — metadata ONLY, never
+    codes: ``generated_at`` is the active set's creation stamp ('' when
+    none), ``remaining`` counts unconsumed codes."""
+    generated_at: str
+    remaining: int
+
+
+def _recovery_admission(request: Request) -> tuple[bool, dict[str, Any] | None]:
+    """The /api/auth/password admission determinism, verbatim: a header
+    present → the header leg ONLY (a non-ui bearer is a 401 even beside
+    a live cookie); header absent → cookie legs, the owner ``vesmaro_ui``
+    cookie FIRST. Returns (is_ui_leg, session-or-None)."""
+    if request.headers.get("Authorization", ""):
+        if not _bearer_is_class(request, "ui"):
+            raise HTTPException(
+                401,
+                _token_mismatch_detail(request.headers["Authorization"],
+                                       _token_classes(), ("ui",)))
+        _schedule_ui_cookie_reissue(request)
+        return True, None
+    if _cookie_ui_ok(request):
+        _schedule_ui_cookie_reissue(request)
+        return True, None
+    session = _cookie_auth_session(request)
+    if session is None:
+        raise HTTPException(
+            401, "authentication required — sign in again "
+                 "(password login or owner ui-token)")
+    return False, session
+
+
+@app.post(
+    "/api/auth/recovery-codes",
+    responses={
+        200: {"model": RecoveryCodesOut,
+              "description": "fresh set minted; the ONLY response that "
+                             "ever carries the plaintext codes"},
+        401: {"description": "no live admission (neither a password "
+                             "session nor the owner ui token), a non-ui "
+                             "bearer on the header leg, or a wrong "
+                             "re-auth password"},
+        403: {"description": "target refused — existence-neutral: a "
+                             "missing name, a member name on the ui leg "
+                             "and a foreign name on the session leg "
+                             "carry the SAME detail (no username oracle)"},
+        422: {"description": "body outside the contract (password 1..512 "
+                             "required, missing username on the ui-token "
+                             "leg, unknown keys)"},
+        429: {"description": "rate limit exceeded (10/60s per client + "
+                             "60/60s board-wide, shared with the "
+                             "password-change budget; Retry-After set)"},
+    },
+)
+async def generate_account_recovery_codes(
+        body: RecoveryCodesGenerateIn, request: Request) -> RecoveryCodesOut:
+    """Mint a fresh recovery-code set (auth-recovery-codes card). The
+    re-auth is NON-NEGOTIABLE on every leg: ``body.password`` is verified
+    against the target account's CURRENT hash — always exactly one scrypt
+    verify per outcome (the login's dummy-equalizer discipline; an
+    existence-neutral 403 target burns the dummy verify, so a missing
+    name is time-indistinguishable from a real one).
+
+    Legs, by the ADR 0014 Ф2 determinism rule (no fallbacks): header
+    present → ui bearer ONLY; else ``vesmaro_ui`` cookie first (the owner
+    plumbing leg — names the account via ``username``, role=owner only,
+    the /api/auth/password recovery-leg gate); else the ``vesmaro_auth``
+    session (own account; a foreign ``username`` is a 403 AFTER the
+    credential check — wrong-password + foreign name answers 401).
+
+    Generation IS rotation: the previous active set is stamped used_at in
+    the same transaction that inserts the fresh hashes (a crash can never
+    leave two live sets or zero). There is NO delete endpoint — to drop
+    the codes, rotate and discard the response. Errors: 401
+    admission/re-auth, 403 existence-neutral, 422 shape, 429 flat
+    limiters (the password budget — this endpoint verifies a current
+    password at the door). The codes are returned ONCE; they are never
+    logged, never echoed again, and only their scrypt hashes persist."""
+    client_ip = request.client.host if request.client else "unknown"
+    log = logging.getLogger("vesmaro.auth")
+    if not _auth_password_ip_limiter.acquire(client_ip):
+        retry_after = max(_auth_password_ip_limiter.retry_after(client_ip), 1)
+        log.warning("recovery codes rate limit exceeded client=%s "
+                    "retry_after=%ss", client_ip, retry_after)
+        raise HTTPException(
+            429,
+            f"recovery code generation rate limit exceeded "
+            f"({_AUTH_PASSWORD_RATE_LIMIT} per "
+            f"{_AUTH_PASSWORD_RATE_WINDOW:.0f}s per client)",
+            headers={"Retry-After": str(retry_after)},
+        )
+    if not _auth_password_global_limiter.acquire("global"):
+        retry_after = max(
+            _auth_password_global_limiter.retry_after("global"), 1)
+        log.warning("recovery codes global rate limit exceeded "
+                    "retry_after=%ss", retry_after)
+        raise HTTPException(
+            429,
+            f"recovery code generation rate limit exceeded "
+            f"({_AUTH_PASSWORD_GLOBAL_RATE_LIMIT} per "
+            f"{_AUTH_PASSWORD_GLOBAL_WINDOW:.0f}s board-wide)",
+            headers={"Retry-After": str(retry_after)},
+        )
+    is_ui_leg, session = _recovery_admission(request)
+    target = (body.username or "").strip().lower()
+    if is_ui_leg:
+        if not target:
+            raise HTTPException(
+                422, "username is required: the ui-token leg must name "
+                     "the account to mint codes for")
+        account = store.get_account_by_username(target)
+        if account is None or account["role"] != "owner":
+            # Existence-neutral 403 WITH the dummy verify burned: the
+            # credential work happens even when there is no target to
+            # verify against, so wall clock never answers "does the
+            # account exist".
+            verify_password(body.password, _DUMMY_PASSWORD_HASH)
+            log.info("recovery codes refused username=%s", target)
+            raise HTTPException(403, _RECOVERY_REFUSED_DETAIL)
+    else:
+        assert session is not None
+        account = store.get_account(session["account_id"])
+        if account is None:  # live session whose account row vanished
+            raise HTTPException(
+                401, "authentication required — sign in again "
+                     "(password login or owner ui-token)")
+        if not verify_password(body.password, account["password_hash"]):
+            store.note_auth_password_failed(
+                target or account["username"], client_ip,
+                action="auth.recovery_codes.failed")
+            raise HTTPException(401, "current password is incorrect")
+        if target and target != account["username"]:
+            log.info("recovery codes refused username=%s", target)
+            raise HTTPException(403, _RECOVERY_REFUSED_DETAIL)
+    codes = generate_recovery_codes(_RECOVERY_SET_SIZE)
+    hashes = [hash_password(normalize_recovery_code(code)) for code in codes]
+    stamp = store.replace_recovery_codes(
+        account["id"], hashes, account["username"], client_ip)
+    # The audit + log carry COUNTS, never code or hash material: the
+    # codes exist only in the response body below.
+    log.info("recovery codes generated username=%s count=%d",
+             account["username"], len(codes))
+    return RecoveryCodesOut(codes=codes, generated_at=stamp)
+
+
+@app.get(
+    "/api/auth/recovery-codes/status",
+    responses={
+        200: {"model": RecoveryCodeStatusOut,
+              "description": "{generated_at, remaining} of the active set — "
+                             "metadata only, never codes"},
+        401: {"description": "no live admission (neither a password "
+                             "session nor the owner ui token), or a "
+                             "non-ui bearer on the header leg"},
+        403: {"description": "target refused — existence-neutral (same "
+                             "detail as the generation endpoint)"},
+        422: {"description": "missing username on the ui-token leg, or "
+                             "the query param outside its bounds"},
+    },
+)
+async def recovery_codes_status(
+        request: Request,
+        username: str | None = Query(default=None, min_length=1,
+                                     max_length=32)) -> RecoveryCodeStatusOut:
+    """Active-set status for the settings page (auth-recovery-codes
+    card): ``{generated_at, remaining}`` and NOTHING else — there is no
+    read-back path for codes, by design. Admission mirrors the
+    generation endpoint (header → ui bearer only; else vesmaro_ui
+    cookie; else vesmaro_auth session), including the ui-token leg's
+    required ``username`` (query param) and its role=owner gate. NO
+    limiter: the endpoint verifies no credential and reveals no secret —
+    the same read-oracle profile as GET /api/auth/me."""
+    is_ui_leg, session = _recovery_admission(request)
+    target = (username or "").strip().lower()
+    if is_ui_leg:
+        if not target:
+            raise HTTPException(
+                422, "username is required: the ui-token leg must name "
+                     "the account to read the status of")
+        account = store.get_account_by_username(target)
+        if account is None or account["role"] != "owner":
+            logging.getLogger("vesmaro.auth").info(
+                "recovery codes status refused username=%s", target)
+            raise HTTPException(403, _RECOVERY_REFUSED_DETAIL)
+    else:
+        assert session is not None
+        account = store.get_account(session["account_id"])
+        if account is None:
+            raise HTTPException(
+                401, "authentication required — sign in again "
+                     "(password login or owner ui-token)")
+        if target and target != account["username"]:
+            logging.getLogger("vesmaro.auth").info(
+                "recovery codes status refused username=%s", target)
+            raise HTTPException(403, _RECOVERY_REFUSED_DETAIL)
+    status = store.recovery_codes_status(account["id"])
+    return RecoveryCodeStatusOut(generated_at=status["generated_at"],
+                                 remaining=status["remaining"])
 
 
 # ------------------------------------------- QR pairing + devices (CV-7, ADR 0012)

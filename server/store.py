@@ -1586,6 +1586,25 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_account
 ON auth_sessions (account_id);
+-- ME-080 recovery codes: ONE-TIME login codes per account (the
+-- "lost my password" second factor). code_hash is the SAME algo-prefixed
+-- scrypt envelope as accounts.password_hash (server/security.py) — the
+-- plaintext code exists exactly ONCE, in the generation 200 response
+-- (the pairing-code §2.1 discipline). used_at follows the
+-- enrollment_tokens style: '' = never used (the ACTIVE set), a stamp =
+-- consumed (login) or invalidated (rotation supersedes the whole
+-- previous set — regeneration IS revocation). Additive IF NOT EXISTS
+-- riding the _SCHEMA executescript — NO SEED_VERSION bump (accounts
+-- precedent).
+CREATE TABLE IF NOT EXISTS recovery_codes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    code_hash  TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    used_at    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_recovery_codes_account
+ON recovery_codes (account_id, used_at);
 -- Models fleet MF2 (security-verdict H1): the provider credential REGISTRY
 -- — METADATA ONLY. The credential material itself never lands here: it
 -- lives in a 0600 file under VESMARO_SECRETS_DIR (one file per
@@ -4539,7 +4558,8 @@ class Store:
                              {"username": username[:64], "ip": ip[:64]})
         return cur.rowcount == 1
 
-    def note_auth_password_failed(self, username: str, ip: str) -> None:
+    def note_auth_password_failed(self, username: str, ip: str,
+                                  action: str = "auth.password.failed") -> None:
         """FAILED own-password change (cascade F2 discipline, ME-080
         follow-up): a wrong current_password is a credential rejection on
         a credential surface, and the flat limiter is the only brute-force
@@ -4547,14 +4567,91 @@ class Store:
         login rejection does. Self and foreign targets land as the SAME
         event (no enumeration even in the audit); logs the SUBMITTED
         username and IP, never the password or its shape; server_log, NOT
-        the events table (open SSE feed — see note_auth_login_failed)."""
+        the events table (open SSE feed — see note_auth_login_failed).
+        ``action`` names the rejecting surface — 'auth.password.failed'
+        (the password change) or 'auth.recovery_codes.failed' (the
+        recovery-codes generation re-auth) — so the owner can see WHICH
+        credential surface was probed; the payload shape is identical."""
         detail = json.dumps({"username": username[:64], "ip": ip[:64]})
         with self._lock, self._conn() as db:
             db.execute(
                 "INSERT INTO server_log (ts, server, action, detail) "
                 "VALUES (?,?,?,?)",
-                (_now(), "auth", "auth.password.failed",
+                (_now(), "auth", action,
                  mask_secrets(detail)[:500]))
+
+    # --------------------------------------------- recovery codes (ME-080)
+    # One-time login codes. Hash-only at rest (the scrypt envelope — see
+    # the recovery_codes DDL); the plaintext set exists exactly once, in
+    # the generation response body. Rotation = replacement: the fresh set
+    # INSERT and the previous set's invalidation land in the SAME
+    # transaction with the audit row, so a crash can never leave two live
+    # sets (or zero) behind.
+
+    def replace_recovery_codes(self, account_id: int,
+                               code_hashes: list[str], username: str,
+                               ip: str) -> str:
+        """Atomically supersede the account's code set: every still-active
+        row is stamped used_at=now (rotation invalidates, it never
+        deletes — the audit history stays), then the fresh hashes are
+        inserted. Returns the new set's created_at stamp. The audit
+        carries the count and the username, NEVER code or hash material."""
+        now = _now()
+        with self._lock, self._conn() as db:
+            db.execute(
+                "UPDATE recovery_codes SET used_at=? "
+                "WHERE account_id=? AND used_at=''",
+                (now, account_id))
+            db.executemany(
+                "INSERT INTO recovery_codes (account_id, code_hash, "
+                "created_at) VALUES (?,?,?)",
+                [(account_id, code_hash, now)
+                 for code_hash in code_hashes])
+            self._auth_audit(db, "auth.recovery_codes.rotated", {
+                "username": username[:64], "count": len(code_hashes),
+                "ip": ip[:64],
+            })
+        return now
+
+    def active_recovery_code_hashes(self, account_id: int) -> list[dict[str, Any]]:
+        """id+code_hash rows of the ACTIVE (never-used) set, insertion
+        order — exactly what the login leg verifies against. At most one
+        set can be active per account (replace_recovery_codes is the only
+        writer and it invalidates first, in-transaction)."""
+        with self._lock, self._conn() as db:
+            rows = db.execute(
+                "SELECT id, code_hash FROM recovery_codes "
+                "WHERE account_id=? AND used_at='' ORDER BY id",
+                (account_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def consume_recovery_code(self, code_id: int) -> bool:
+        """One-time consume, CAS-shaped: the row flips used_at '' → now
+        ONLY while it is still active — a concurrent login presenting the
+        same code loses the rowcount race and answers the same neutral
+        401 as a wrong code (single-use is enforced AT the DB, not in a
+        check-then-act window)."""
+        with self._lock, self._conn() as db:
+            cur = db.execute(
+                "UPDATE recovery_codes SET used_at=? "
+                "WHERE id=? AND used_at=''",
+                (_now(), code_id))
+        return cur.rowcount == 1
+
+    def recovery_codes_status(self, account_id: int) -> dict[str, Any]:
+        """Status of the ACTIVE set without any code material:
+        ``remaining`` = live codes left, ``generated_at`` = the set's
+        creation stamp ('' when no active set exists)."""
+        with self._lock, self._conn() as db:
+            row = db.execute(
+                "SELECT COALESCE(SUM(CASE WHEN used_at='' THEN 1 ELSE 0 END), 0) "
+                "    AS remaining, "
+                "MAX(CASE WHEN used_at='' THEN created_at END) "
+                "    AS generated_at "
+                "FROM recovery_codes WHERE account_id=?",
+                (account_id,)).fetchone()
+        return {"remaining": row["remaining"],
+                "generated_at": row["generated_at"] or ""}
 
     def touch_executor_last_seen(self, executor_id: str) -> bool:
         """Presence tick: last_seen = now. Revoked executors never tick —
