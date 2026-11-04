@@ -33,3 +33,6 @@ __pycache__/
 # Backups (local snapshots, never in git)
 ../backups/
 
+
+# Worktree venv symlink (agent worktrees link the repo venv; never in git)
+.venv/
