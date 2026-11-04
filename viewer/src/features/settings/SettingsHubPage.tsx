@@ -11,6 +11,7 @@ import { setLiveLayer, useLiveLayer, type LiveLayer } from "@/lib/liveLayerStore
 import { ExecutionSettingsSection } from "@/features/agents/ExecutionSettingsPage";
 import { AutomationSettingsSection } from "./AutomationSettingsSection";
 import { SecuritySettingsSection } from "./SecuritySettingsSection";
+import { RecoveryCodesSection } from "./RecoveryCodesSection";
 import { NotCustomizable } from "./NotCustomizable";
 import { SegmentedControl } from "./SegmentedControl";
 import { HubSection } from "./HubSection";
@@ -118,6 +119,9 @@ export function SettingsHubPage() {
           {/* ME-080 follow-up: the password section — LAST (an account action,
            * not a preference); the well + anchor live on the section itself. */}
           <SecuritySettingsSection />
+          {/* auth-recovery-codes (cycle 5): one-time sign-in codes — after the
+           * password section, same account-action block. */}
+          <RecoveryCodesSection />
         </div>
         <aside
           aria-label={t("settings.mirror.title")}
