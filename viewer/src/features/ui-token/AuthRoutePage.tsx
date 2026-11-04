@@ -115,6 +115,9 @@ export function AuthRoutePage() {
   // rejection that predates the mount (a dismissed mutation prompt
   // elsewhere) must not paint a stale error onto a fresh form.
   const [submitted, setSubmitted] = useState(false);
+  // The sign-in card's lead line follows the credential leg (auth-recovery
+  // codes: «Вход по логину и паролю» must not linger over the code field).
+  const [signInLeg, setSignInLeg] = useState<"password" | "recovery-code">("password");
 
   // Password round-trips: the forms disable while one is in flight; the
   // verdict survives until the next submit (never a toast, never a reload).
@@ -501,7 +504,9 @@ export function AuthRoutePage() {
                     ? t("auth.route.registerDescription")
                     : tab === "token"
                       ? t("auth.route.tokenDescription")
-                      : t("auth.route.passwordDescription")}
+                      : signInLeg === "recovery-code"
+                        ? t("auth.route.recoveryCodeDescription")
+                        : t("auth.route.passwordDescription")}
             </p>
 
             {recovery !== null ? (
@@ -582,11 +587,12 @@ export function AuthRoutePage() {
                       pending={passwordPending}
                       verdict={signInVerdict}
                       onSubmit={(username, credential) => void signIn(username, credential)}
-                      onLegChange={() => {
+                      onLegChange={(leg) => {
                         // The verdict describes the abandoned leg's attempt —
                         // a stale «Неверное имя или пароль» over the fresh
                         // code field would read as a verdict on the switch.
                         setSignInVerdict(null);
+                        setSignInLeg(leg);
                       }}
                     />
                     {/* fix/recovery-ux: the way back in for a locked-out

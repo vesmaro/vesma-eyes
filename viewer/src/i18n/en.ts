@@ -350,6 +350,8 @@ export const en: Record<TranslationKey, string> = {
   // ME-078 copy standard: zero jargon, human outcomes) -------------------------
   "auth.route.registerTitle": "Create an account",
   "auth.route.passwordDescription": "Sign in with a username and password.",
+  "auth.route.recoveryCodeDescription":
+    "Sign in with a username and a one-time recovery code.",
   "auth.route.tokenDescription":
     "Token sign-in — for machines and service deployments. People sign in with a username and password.",
   "auth.route.registerDescription":

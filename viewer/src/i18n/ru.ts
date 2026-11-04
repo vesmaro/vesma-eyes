@@ -368,6 +368,8 @@ export const ru = {
   // ME-078-стандарт: ноль жаргона, человеческие исходы) ------------------------
   "auth.route.registerTitle": "Регистрация",
   "auth.route.passwordDescription": "Вход по логину и паролю.",
+  "auth.route.recoveryCodeDescription":
+    "Вход по логину и одноразовому коду восстановления.",
   "auth.route.tokenDescription":
     "Вход по токену — для машин и служебных развёртываний. Люди входят по логину и паролю.",
   "auth.route.registerDescription":

@@ -269,9 +269,9 @@ export function PasswordSignInForm({
   pending: boolean;
   verdict: FormVerdict | null;
   onSubmit: (username: string, credential: SignInCredential) => void;
-  /** The route clears its verdict when the leg flips (a stale verdict
-   * would describe the other leg's failed attempt). */
-  onLegChange?: () => void;
+  /** The route learns the leg (the card's lead line follows it) and clears
+   * its verdict (a stale verdict would describe the other leg's attempt). */
+  onLegChange?: (leg: "password" | "recovery-code") => void;
 }) {
   const t = useT();
   const usernameId = useId();
@@ -313,7 +313,7 @@ export function PasswordSignInForm({
     if (next === leg || pending) return;
     setLeg(next);
     setSubmitAttempted(false);
-    onLegChange?.();
+    onLegChange?.(next);
   };
 
   const submit = () => {
