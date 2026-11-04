@@ -452,3 +452,34 @@ class TestKeyRoutesReferenceSchemas:
         props = set(body.get("properties", {}))
         assert props == {"username", "new_password", "current_password"}
         assert "password_hash" not in props
+
+    def test_auth_recovery_codes(self, spec):
+        """auth-recovery-codes card: the generation route pins its
+        request/response models and the full verdict set — 200 (the ONE
+        body that ever carries plaintext codes) / 401 / 403
+        (existence-neutral) / 422 / 429; the status route pins the
+        metadata-only {generated_at, remaining} shape (no read-back
+        path for codes); the login body grows the recovery_code
+        credential beside the password."""
+        post = spec["paths"]["/api/auth/recovery-codes"]["post"]
+        assert _ref_name(post["requestBody"]["content"]
+                         ["application/json"]["schema"]) \
+            == "RecoveryCodesGenerateIn"
+        assert _ref_name(_response_schema(spec, "/api/auth/recovery-codes",
+                                          "post")) == "RecoveryCodesOut"
+        assert set(post["responses"]) == {"200", "401", "403", "422", "429"}
+        body = _components(spec)["RecoveryCodesGenerateIn"]
+        assert set(body.get("properties", {})) == {"username", "password"}
+        out = _components(spec)["RecoveryCodesOut"]
+        assert set(out.get("properties", {})) == {"codes", "generated_at"}
+        get = spec["paths"]["/api/auth/recovery-codes/status"]["get"]
+        assert set(get["responses"]) == {"200", "401", "403", "422"}
+        assert _ref_name(_response_schema(
+            spec, "/api/auth/recovery-codes/status", "get")) \
+            == "RecoveryCodeStatusOut"
+        status = _components(spec)["RecoveryCodeStatusOut"]
+        assert set(status.get("properties", {})) == {"generated_at",
+                                                     "remaining"}
+        login = _components(spec)["AccountLoginIn"]
+        assert {"username", "password", "recovery_code"} \
+            <= set(login.get("properties", {}))

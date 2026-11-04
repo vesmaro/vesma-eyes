@@ -148,6 +148,7 @@ describe("UiTokenSlot: the password-session person (ME-080)", () => {
     verify: vi.fn(async () => undefined),
     logout: vi.fn(async () => undefined),
     loginWithPassword: vi.fn(async () => ({ username: "abyss", role: "owner" as const })),
+    loginWithRecoveryCode: vi.fn(async () => ({ username: "abyss", role: "owner" as const })),
     registerAccount: vi.fn(async () => ({ username: "abyss", role: "owner" as const })),
     logoutPassword: vi.fn(async () => undefined),
     setPassword: vi.fn(async () => undefined),

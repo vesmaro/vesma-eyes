@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n";
+import { SegmentedControl } from "@/features/settings/SegmentedControl";
 import { validateRegister, isValid } from "./passwordValidation";
 import type { FieldIssue } from "./passwordValidation";
 
@@ -36,15 +37,24 @@ export const inputClass =
 
 /** Inline verdict the route hands back after a failed submit. `focus` also
  * carries "current" — the settings security form's 401 beat (wrong current
- * password) focuses THAT field; the auth forms never emit it. */
+ * password) focuses THAT field; the auth forms never emit it. "code" is the
+ * recovery-code leg's 401 beat (auth-recovery-codes card): the code field
+ * takes the caret, the name field keeps its value. */
 export interface FormVerdict {
   /** The main human line (already localized). */
   text: string;
   /** Optional secondary line (server detail). */
   detail?: string;
   /** Which field receives focus when the verdict lands. */
-  focus?: "username" | "current" | "password" | "confirm";
+  focus?: "username" | "current" | "password" | "confirm" | "code";
 }
+
+/** The sign-in credential — EXACTLY ONE per submit (auth-recovery-codes
+ * card; the server 422s both/neither). The leg switch on the form
+ * guarantees the shape by construction: one credential field at a time. */
+export type SignInCredential =
+  | { kind: "password"; password: string }
+  | { kind: "recovery-code"; code: string };
 
 /** Shared one-row text field with blur-gated issue display. Exported for the
  * settings security form (ME-080 follow-up) — the same a11y canon: labelled,
@@ -69,6 +79,7 @@ export function TextField({
   hint,
   placeholder,
   autoFocus = false,
+  mono = false,
 }: {
   id: string;
   /** Stable hook for tests — the label/id stays the useId-generated pair
@@ -99,6 +110,11 @@ export function TextField({
    * live step (the recovery set-password form after the token step; the
    * 07k §4.4 panel-switch beat). Never on a page's initial paint. */
   autoFocus?: boolean;
+  /** Mono face (auth-recovery-codes): the field carries a pasted machine
+   * value — the recovery code over a look-alike-free alphabet that still
+   * contains `l`, so the face must keep `l` apart from `1` (JetBrains Mono:
+   * the tailed `l`, and `1` is not in the server alphabet at all). */
+  mono?: boolean;
 }) {
   const t = useT();
   const issueId = `${id}-issue`;
@@ -124,7 +140,7 @@ export function TextField({
           autoFocus={autoFocus || undefined}
           aria-invalid={invalid || undefined}
           aria-describedby={invalid ? issueId : undefined}
-          className={inputClass}
+          className={mono ? `${inputClass} font-mono` : inputClass}
         />
         {revealable ? (
           <Button
@@ -201,7 +217,10 @@ export function VerdictLine({ verdict }: { verdict: FormVerdict | null }) {
 export function focusField(
   focus: FormVerdict["focus"],
   refs: Partial<
-    Record<"username" | "current" | "password" | "confirm", React.RefObject<HTMLInputElement>>
+    Record<
+      "username" | "current" | "password" | "confirm" | "code",
+      React.RefObject<HTMLInputElement>
+    >
   >,
 ): void {
   if (!focus) return;
@@ -215,7 +234,10 @@ export function focusField(
 export function useVerdictFocus(
   verdict: FormVerdict | null,
   refs: Partial<
-    Record<"username" | "current" | "password" | "confirm", React.RefObject<HTMLInputElement>>
+    Record<
+      "username" | "current" | "password" | "confirm" | "code",
+      React.RefObject<HTMLInputElement>
+    >
   >,
 ): void {
   const last = useRef<FormVerdict | null>(null);
@@ -228,51 +250,90 @@ export function useVerdictFocus(
 }
 
 /**
- * «Вход» — username + password. Empty-only client check (an unknown name
- * must reach the SAME neutral 401 as a wrong password, never a local
- * verdict); everything else is the server's word.
+ * «Вход» — username + ONE credential (auth-recovery-codes card): the leg
+ * switch «Пароль | Код восстановления» picks the credential field, and the
+ * submit payload carries exactly one credential — `{username, password}` OR
+ * `{username, recovery_code}` (the server 422s both/neither; the switch
+ * makes that shape unreachable by construction — never two fields at once).
+ * Empty-only client check (an unknown name must reach the SAME neutral 401
+ * as a wrong credential, never a local verdict); everything else is the
+ * server's word. Switching legs drops the route's verdict — it describes
+ * the abandoned attempt's credential, not the fresh form.
  */
 export function PasswordSignInForm({
   pending,
   verdict,
   onSubmit,
+  onLegChange,
 }: {
   pending: boolean;
   verdict: FormVerdict | null;
-  onSubmit: (username: string, password: string) => void;
+  onSubmit: (username: string, credential: SignInCredential) => void;
+  /** The route learns the leg (the card's lead line follows it) and clears
+   * its verdict (a stale verdict would describe the other leg's attempt). */
+  onLegChange?: (leg: "password" | "recovery-code") => void;
 }) {
   const t = useT();
   const usernameId = useId();
   const passwordId = useId();
+  const codeId = useId();
   const usernameRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const codeRef = useRef<HTMLInputElement>(null);
+  const [leg, setLeg] = useState<"password" | "recovery-code">("password");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
   const [revealed, setRevealed] = useState(false);
   const [usernameTouched, setUsernameTouched] = useState(false);
   const [passwordTouched, setPasswordTouched] = useState(false);
+  const [codeTouched, setCodeTouched] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
 
   // Sign-in polices only "not empty" (07k §4.1 shape rules are for
   // registration): an unknown name must reach the SAME neutral 401 as a
-  // wrong password, never a local verdict that reveals what exists.
+  // wrong credential, never a local verdict that reveals what exists. A
+  // malformed code is NOT refused locally either — the server answers the
+  // neutral 401 for a wrong-shaped guess by contract.
   const usernameIssueNow =
     (submitAttempted || usernameTouched) && username.trim().length === 0 ? "required" : null;
   const passwordIssueNow =
-    (submitAttempted || passwordTouched) && password.length === 0 ? "required" : null;
+    leg === "password" && (submitAttempted || passwordTouched) && password.length === 0
+      ? "required"
+      : null;
+  const codeIssueNow =
+    leg === "recovery-code" && (submitAttempted || codeTouched) && code.trim().length === 0
+      ? "required"
+      : null;
 
   // A fresh verdict moves focus to the offending field (07k §4.2).
-  useVerdictFocus(verdict, { username: usernameRef, password: passwordRef });
+  useVerdictFocus(verdict, { username: usernameRef, password: passwordRef, code: codeRef });
+
+  const switchLeg = (next: "password" | "recovery-code") => {
+    if (next === leg || pending) return;
+    setLeg(next);
+    setSubmitAttempted(false);
+    onLegChange?.(next);
+  };
 
   const submit = () => {
     setSubmitAttempted(true);
     const trimmed = username.trim();
-    if (trimmed.length === 0 || password.length === 0 || pending) {
-      if (trimmed.length === 0) usernameRef.current?.focus();
-      else if (password.length === 0) passwordRef.current?.focus();
-      return;
+    if (leg === "password") {
+      if (trimmed.length === 0 || password.length === 0 || pending) {
+        if (trimmed.length === 0) usernameRef.current?.focus();
+        else if (password.length === 0) passwordRef.current?.focus();
+        return;
+      }
+      onSubmit(trimmed, { kind: "password", password });
+    } else {
+      if (trimmed.length === 0 || code.trim().length === 0 || pending) {
+        if (trimmed.length === 0) usernameRef.current?.focus();
+        else if (code.trim().length === 0) codeRef.current?.focus();
+        return;
+      }
+      onSubmit(trimmed, { kind: "recovery-code", code: code.trim() });
     }
-    onSubmit(trimmed, password);
   };
 
   return (
@@ -298,23 +359,59 @@ export function PasswordSignInForm({
           disabled={pending}
           inputRef={usernameRef}
         />
-        <TextField
-          id={passwordId}
-          testId="auth-password"
-          label={t("auth.route.passwordLabel")}
-          type="password"
-          value={password}
-          onChange={setPassword}
-          onBlur={() => setPasswordTouched(true)}
-          autoComplete="current-password"
-          issue={passwordIssueNow}
-          issueText={t("auth.route.errRequiredPassword")}
-          disabled={pending}
-          inputRef={passwordRef}
-          revealable
-          revealed={revealed}
-          onToggleReveal={() => setRevealed((current) => !current)}
-        />
+        {/* The credential leg switch (auth-recovery-codes): the settings
+         * SegmentedControl grammar (role=group + aria-pressed, state never
+         * colour-only) — the ONE credential choice, not a navigation. */}
+        <div data-testid="auth-credential-leg">
+          <SegmentedControl<"password" | "recovery-code">
+            label={t("auth.route.legLabel")}
+            labelId="auth-leg-label"
+            value={leg}
+            options={[
+              { value: "password", label: t("auth.route.legPassword") },
+              { value: "recovery-code", label: t("auth.route.legRecoveryCode") },
+            ]}
+            onChange={switchLeg}
+          />
+        </div>
+        {leg === "password" ? (
+          <TextField
+            id={passwordId}
+            testId="auth-password"
+            label={t("auth.route.passwordLabel")}
+            type="password"
+            value={password}
+            onChange={setPassword}
+            onBlur={() => setPasswordTouched(true)}
+            autoComplete="current-password"
+            issue={passwordIssueNow}
+            issueText={t("auth.route.errRequiredPassword")}
+            disabled={pending}
+            inputRef={passwordRef}
+            revealable
+            revealed={revealed}
+            onToggleReveal={() => setRevealed((current) => !current)}
+          />
+        ) : (
+          <TextField
+            id={codeId}
+            testId="auth-recovery-code"
+            label={t("auth.route.recoveryCodeLabel")}
+            type="text"
+            value={code}
+            onChange={setCode}
+            onBlur={() => setCodeTouched(true)}
+            autoComplete="one-time-code"
+            issue={codeIssueNow}
+            issueText={t("auth.route.errRequiredRecoveryCode")}
+            disabled={pending}
+            inputRef={codeRef}
+            spellCheck={false}
+            placeholder="xxxx-xxxx-xxxx"
+            hint={t("auth.route.recoveryCodeHint")}
+            mono
+          />
+        )}
         <div className="flex justify-end">
           <Button type="submit" size="sm" disabled={pending}>
             {pending ? t("auth.route.signingIn") : t("login.submit")}

@@ -27,6 +27,12 @@ function makeClient(responses: Response[]) {
   return { client: new PasswordAuthClient({ fetchImpl }), calls };
 }
 
+const jsonResponse = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+
 const noContent = () => new Response(null, { status: 204 });
 
 describe("PasswordAuthClient.setPassword (POST /auth/password)", () => {
@@ -112,5 +118,139 @@ describe("PasswordAuthClient.setPassword (POST /auth/password)", () => {
     await expect(
       client.setPassword({ newPassword: "parol-nadezhnyy-123" }),
     ).rejects.toMatchObject({ status: 502 });
+  });
+});
+
+// --- auth-recovery-codes (cycle 5): the recovery-code login leg + the
+// generate/status endpoints. The ONE-credential rule is the contract here:
+// `{username, recovery_code}` and nothing else — the server 422s both or
+// neither, so the wire client must never compose the two shapes.
+
+describe("PasswordAuthClient.loginWithRecoveryCode (recovery leg of POST /auth/login)", () => {
+  it("posts EXACTLY ONE credential: {username, recovery_code}, never a password key", async () => {
+    const { client, calls } = makeClient([
+      jsonResponse({ ok: true, username: "abyss", role: "owner" }),
+    ]);
+    await client.loginWithRecoveryCode("abyss", "ab3d-9k2m-h4j6");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("/api/auth/login");
+    expect(calls[0].init.method).toBe("POST");
+    const body = JSON.parse(String(calls[0].init.body)) as Record<string, unknown>;
+    expect(body).toEqual({ username: "abyss", recovery_code: "ab3d-9k2m-h4j6" });
+    expect("password" in body).toBe(false);
+  });
+
+  it("the same 200 shape as the password leg (the session cookie rides the response)", async () => {
+    const { client } = makeClient([
+      jsonResponse({ ok: true, username: "abyss", role: "owner" }),
+    ]);
+    await expect(client.loginWithRecoveryCode("abyss", "ab3d-9k2m-h4j6")).resolves.toEqual({
+      ok: true,
+      username: "abyss",
+      role: "owner",
+    });
+  });
+
+  it("a neutral 401 keeps the server's detail (wrong/used/malformed are indistinguishable)", async () => {
+    const { client } = makeClient([
+      jsonResponse({ detail: "authentication failed" }, 401),
+    ]);
+    await expect(client.loginWithRecoveryCode("abyss", "wrong-code-here")).rejects.toMatchObject({
+      status: 401,
+      message: "authentication failed",
+    });
+  });
+});
+
+describe("PasswordAuthClient.generateRecoveryCodes (POST /auth/recovery-codes)", () => {
+  const codesBody = {
+    codes: ["ab3d-9k2m-h4j6"],
+    generated_at: "2026-11-04T12:00:00+00:00",
+  };
+
+  it("200 parses {codes, generated_at}; the session leg omits the username (self)", async () => {
+    const { client, calls } = makeClient([jsonResponse(codesBody)]);
+    await expect(client.generateRecoveryCodes({ password: "tekushchiy-parol-123" })).resolves.toEqual(codesBody);
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({ password: "tekushchiy-parol-123" });
+  });
+
+  it("the ui-token leg names the target; blank input is OMITTED (the setPassword rule)", async () => {
+    const { client, calls } = makeClient([jsonResponse(codesBody), jsonResponse(codesBody)]);
+    await client.generateRecoveryCodes({ password: "p".repeat(8), username: "abyss" });
+    await client.generateRecoveryCodes({ password: "p".repeat(8), username: "   " });
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      username: "abyss",
+      password: "p".repeat(8),
+    });
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({ password: "p".repeat(8) });
+  });
+
+  it("a wrong re-auth password answers 401 with the server's human detail", async () => {
+    const { client } = makeClient([
+      jsonResponse({ detail: "re-authentication failed" }, 401),
+    ]);
+    await expect(
+      client.generateRecoveryCodes({ password: "ne-tot-parol-123" }),
+    ).rejects.toMatchObject({ status: 401, message: "re-authentication failed" });
+  });
+
+  it("429 becomes PasswordRateLimitedError with the parsed Retry-After (the shared limiter budget)", async () => {
+    const { client } = makeClient([
+      new Response(null, { status: 429, headers: { "Retry-After": "45" } }),
+    ]);
+    const error = await client
+      .generateRecoveryCodes({ password: "tekushchiy-parol-123" })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PasswordRateLimitedError);
+    expect((error as PasswordRateLimitedError).retryAfterSeconds).toBe(45);
+  });
+
+  it("a 200 with a non-JSON body (deploy lag: SPA catch-all) is an honest ApiError, not a SyntaxError", async () => {
+    const { client } = makeClient([
+      new Response("<!doctype html><html><body>spa</body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    ]);
+    await expect(
+      client.generateRecoveryCodes({ password: "tekushchiy-parol-123" }),
+    ).rejects.toMatchObject({ status: 200, message: "recovery codes response was not JSON" });
+  });
+
+  it("403 keeps the existence-neutral detail (missing name ≡ non-owner ≡ foreign name)", async () => {
+    const { client } = makeClient([
+      jsonResponse({ detail: "recovery codes are owner-only" }, 403),
+    ]);
+    await expect(
+      client.generateRecoveryCodes({ password: "tekushchiy-parol-123", username: "ghost" }),
+    ).rejects.toMatchObject({ status: 403, message: "recovery codes are owner-only" });
+  });
+});
+
+describe("PasswordAuthClient.recoveryCodesStatus (GET /auth/recovery-codes/status)", () => {
+  it("GET without the query on the session leg; parses {generated_at, remaining}", async () => {
+    const { client, calls } = makeClient([
+      jsonResponse({ generated_at: "2026-11-04T12:00:00+00:00", remaining: 10 }),
+    ]);
+    await expect(client.recoveryCodesStatus()).resolves.toEqual({
+      generated_at: "2026-11-04T12:00:00+00:00",
+      remaining: 10,
+    });
+    expect(calls[0].url).toBe("/api/auth/recovery-codes/status");
+    expect(calls[0].init.method).toBe("GET");
+  });
+
+  it("the ui-token leg sends ?username= (a required target there)", async () => {
+    const { client, calls } = makeClient([
+      jsonResponse({ generated_at: "", remaining: 0 }),
+    ]);
+    await client.recoveryCodesStatus("abyss");
+    expect(calls[0].url).toBe("/api/auth/recovery-codes/status?username=abyss");
+  });
+
+  it("blank input ≡ omitted (the session leg infers the account)", async () => {
+    const { client, calls } = makeClient([jsonResponse({ generated_at: "", remaining: 0 })]);
+    await client.recoveryCodesStatus("   ");
+    expect(calls[0].url).toBe("/api/auth/recovery-codes/status");
   });
 });

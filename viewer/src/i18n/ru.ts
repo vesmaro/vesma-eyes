@@ -368,6 +368,8 @@ export const ru = {
   // ME-078-стандарт: ноль жаргона, человеческие исходы) ------------------------
   "auth.route.registerTitle": "Регистрация",
   "auth.route.passwordDescription": "Вход по логину и паролю.",
+  "auth.route.recoveryCodeDescription":
+    "Вход по логину и одноразовому коду восстановления.",
   "auth.route.tokenDescription":
     "Вход по токену — для машин и служебных развёртываний. Люди входят по логину и паролю.",
   "auth.route.registerDescription":
@@ -444,6 +446,57 @@ export const ru = {
   "auth.route.recoveryTooManyAttempts":
     "Слишком много попыток — подождите {{n}} с и попробуйте снова.",
   "auth.route.recoveryFailed": "Пароль задать не удалось.",
+
+  // --- auth-recovery-codes (цикл 5): нога входа по одноразовому коду
+  // восстановления. Переключатель «Пароль | Код восстановления» в форме
+  // входа; в payload уходит РОВНО одна credential (сервер отвечает 422 на
+  // «и то и то»/«ни то ни другое»). 401 нейтрален на обеих ногах — текст
+  // называет только выбранную пользователем ногу (это не оракул).
+  "auth.route.legLabel": "Способ входа",
+  "auth.route.legPassword": "Пароль",
+  "auth.route.legRecoveryCode": "Код восстановления",
+  "auth.route.recoveryCodeLabel": "Код восстановления",
+  "auth.route.recoveryCodeHint":
+    "Одноразовый код вида xxxx-xxxx-xxxx — дефисы и регистр не важны",
+  "auth.route.errRequiredRecoveryCode": "Введите код восстановления.",
+  "auth.route.loginFailedCode": "Неверное имя или код восстановления.",
+  "auth.route.loginFailedCodeHelp": "Что проверить: код целиком, без лишних пробелов.",
+
+  // --- settings: блок «Коды восстановления» (та же карточка) — статус,
+  // генерация с подтверждением пароля (ре-аутентификация), выдача набора
+  // из 10 кодов ОДИН РАЗ: копировать/скачать .txt, повторно не показываем.
+  "settings.recovery.title": "Коды восстановления",
+  "settings.recovery.honestySession":
+    "Разовые коды входа для вашего аккаунта: сработают вместо пароля, если вы его забудете.",
+  "settings.recovery.honestyToken":
+    "Вы вошли по токену: введите имя аккаунта-владельца, для которого выпускаются коды.",
+  "settings.recovery.unavailable":
+    "Коды восстановления недоступны: нет активного входа. Войдите по паролю или токену — и вернитесь сюда.",
+  "settings.recovery.statusLoading": "Читаем статус…",
+  "settings.recovery.statusNone": "Коды ещё не сгенерированы.",
+  "settings.recovery.statusSet": "Сгенерированы {{date}} · осталось: {{remaining}}",
+  "settings.recovery.statusError": "Статус прочитать не удалось.",
+  "settings.recovery.generate": "Сгенерировать коды",
+  "settings.recovery.regenerate": "Сгенерировать новые",
+  "settings.recovery.confirmTitle": "Подтвердите паролем",
+  "settings.recovery.confirmLead":
+    "Генерация кодов требует ваш текущий пароль — проверка, что это вы.",
+  "settings.recovery.rotationNote": "Набор будет заменён: прежние коды перестанут действовать.",
+  "settings.recovery.confirmGenerate": "Сгенерировать",
+  "settings.recovery.cancel": "Отмена",
+  "settings.recovery.codesTitle": "Одноразовые коды ({{count}})",
+  "settings.recovery.codesWarning":
+    "Скопируйте или скачайте коды сейчас — повторно мы их не покажем.",
+  "settings.recovery.copy": "Копировать",
+  "settings.recovery.copied": "Скопировано.",
+  "settings.recovery.copyFailed": "Скопировать не удалось — выделите коды вручную.",
+  "settings.recovery.download": "Скачать .txt",
+  "settings.recovery.done": "Я сохранил коды",
+  "settings.recovery.generatedToast": "Коды сгенерированы — осталось: 10",
+  "settings.recovery.wrongPassword": "Пароль не подходит.",
+  "settings.recovery.forbidden":
+    "Недостаточно прав: коды выпускаются для аккаунта-владельца.",
+  "settings.recovery.failed": "Коды сгенерировать не удалось.",
 
   // --- search -------------------------------------------------------------------
   "search.title": "Поиск",

@@ -350,6 +350,8 @@ export const en: Record<TranslationKey, string> = {
   // ME-078 copy standard: zero jargon, human outcomes) -------------------------
   "auth.route.registerTitle": "Create an account",
   "auth.route.passwordDescription": "Sign in with a username and password.",
+  "auth.route.recoveryCodeDescription":
+    "Sign in with a username and a one-time recovery code.",
   "auth.route.tokenDescription":
     "Token sign-in — for machines and service deployments. People sign in with a username and password.",
   "auth.route.registerDescription":
@@ -422,6 +424,55 @@ export const en: Record<TranslationKey, string> = {
   "auth.route.recoveryTooManyAttempts":
     "Too many attempts — wait {{n}} s and try again.",
   "auth.route.recoveryFailed": "Could not set the password.",
+
+  // --- auth-recovery-codes (cycle 5): the recovery-code sign-in leg. The
+  // «Password | Recovery code» switch on the sign-in form; the payload
+  // carries EXACTLY ONE credential (the server 422s both/neither). The 401
+  // is neutral on both legs — the copy names only the leg the USER chose
+  // (that is not an oracle).
+  "auth.route.legLabel": "Sign-in method",
+  "auth.route.legPassword": "Password",
+  "auth.route.legRecoveryCode": "Recovery code",
+  "auth.route.recoveryCodeLabel": "Recovery code",
+  "auth.route.recoveryCodeHint":
+    "A one-time xxxx-xxxx-xxxx code — hyphens and case don't matter",
+  "auth.route.errRequiredRecoveryCode": "Enter the recovery code.",
+  "auth.route.loginFailedCode": "Wrong name or recovery code.",
+  "auth.route.loginFailedCodeHelp": "What to check: the code in full, no stray spaces.",
+
+  // --- settings: the «Recovery codes» block (the same card) — status,
+  // generation behind a password confirmation (re-auth), the one-time set
+  // of 10 codes: copy / download .txt, never shown again.
+  "settings.recovery.title": "Recovery codes",
+  "settings.recovery.honestySession":
+    "One-time sign-in codes for your account: they work instead of the password if you ever forget it.",
+  "settings.recovery.honestyToken":
+    "You are signed in with a token: enter the owner account's name to mint the codes for.",
+  "settings.recovery.unavailable":
+    "Recovery codes are unavailable: no active sign-in. Sign in with a password or a token — and come back here.",
+  "settings.recovery.statusLoading": "Reading the status…",
+  "settings.recovery.statusNone": "No codes generated yet.",
+  "settings.recovery.statusSet": "Generated {{date}} · {{remaining}} left",
+  "settings.recovery.statusError": "Could not read the status.",
+  "settings.recovery.generate": "Generate codes",
+  "settings.recovery.regenerate": "Generate new codes",
+  "settings.recovery.confirmTitle": "Confirm with your password",
+  "settings.recovery.confirmLead":
+    "Generating codes requires your current password — a check that it is you.",
+  "settings.recovery.rotationNote": "The set will be replaced: the previous codes stop working.",
+  "settings.recovery.confirmGenerate": "Generate",
+  "settings.recovery.cancel": "Cancel",
+  "settings.recovery.codesTitle": "One-time codes ({{count}})",
+  "settings.recovery.codesWarning": "Copy or download the codes now — we will never show them again.",
+  "settings.recovery.copy": "Copy",
+  "settings.recovery.copied": "Copied.",
+  "settings.recovery.copyFailed": "Could not copy — select the codes manually.",
+  "settings.recovery.download": "Download .txt",
+  "settings.recovery.done": "I saved the codes",
+  "settings.recovery.generatedToast": "Codes generated — 10 left",
+  "settings.recovery.wrongPassword": "That password does not match.",
+  "settings.recovery.forbidden": "Not allowed: recovery codes are minted for the owner account.",
+  "settings.recovery.failed": "Could not generate the codes.",
 
   // --- search -------------------------------------------------------------------
   "search.title": "Search",

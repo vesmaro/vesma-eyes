@@ -63,7 +63,12 @@ def fresh_accounts_state(app_module, monkeypatch, client):
         lambda pw: security.hash_password(pw, n=2 ** 12, r=8, p=1))
     for name in ("_auth_login_ip_limiter", "_auth_login_global_limiter",
                  "_auth_register_ip_limiter",
-                 "_auth_register_global_limiter"):
+                 "_auth_register_global_limiter",
+                 # QA P2-2 (cascade): isolate the session-scoped ui-token
+                 # VERIFY limiters too — ui-token logins made here must
+                 # not drain the shared budget for the NEXT test file.
+                 "_auth_verify_ip_limiter",
+                 "_auth_verify_global_limiter"):
         monkeypatch.setattr(
             app_module, name,
             RateLimiter(limit=getattr(app_module, name).limit,

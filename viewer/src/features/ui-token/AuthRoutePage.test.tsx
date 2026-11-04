@@ -723,3 +723,63 @@ describe("password recovery walk (fix/recovery-ux)", () => {
     expect(fetchCalls.some((call) => call.url.endsWith("/api/auth/password"))).toBe(false);
   });
 });
+
+// --- auth-recovery-codes (cycle 5): the recovery-code SIGN-IN leg ------------
+
+describe("the recovery-code sign-in leg (auth-recovery-codes)", () => {
+  it("submits EXACTLY ONE credential: {username, recovery_code} to /api/auth/login — never a password key", async () => {
+    const { fetchCalls } = await mountAuth({ initialUrl: "/auth" });
+    const leg = document.querySelector('[data-testid="auth-credential-leg"]');
+    const segments = leg?.querySelectorAll("button");
+    if (!segments || segments.length !== 2) throw new Error("the leg switch is not rendered");
+    // Flip to the recovery-code leg: the password field disappears.
+    await act(async () => {
+      (segments[1] as HTMLButtonElement).click();
+    });
+    const username = document.querySelector('[data-testid="auth-username"]') as HTMLInputElement;
+    const code = document.querySelector('[data-testid="auth-recovery-code"]') as HTMLInputElement;
+    expect(code).not.toBeNull();
+    expect(document.querySelector('[data-testid="auth-password"]')).toBeNull();
+    await act(async () => setInputValue(username, "abyss"));
+    await act(async () => setInputValue(code, "Ab3D-9K2M-H4J6"));
+    await act(async () => {
+      (username.closest("form") as HTMLFormElement).requestSubmit();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const login = fetchCalls.find(
+      (call) => call.url.endsWith("/api/auth/login") && call.method === "POST",
+    );
+    expect(login).toBeTruthy();
+    expect(login?.body).toEqual({ username: "abyss", recovery_code: "Ab3D-9K2M-H4J6" });
+    expect("password" in (login?.body as object)).toBe(false);
+  });
+
+  it("a wrong code answers the NEUTRAL inline verdict focused on the code field (never a toast, never the overlay)", async () => {
+    await mountAuth({ initialUrl: "/auth", loginStatus: 401 });
+    const segments = document
+      .querySelector('[data-testid="auth-credential-leg"]')
+      ?.querySelectorAll("button");
+    await act(async () => {
+      (segments?.[1] as HTMLButtonElement).click();
+    });
+    const username = document.querySelector('[data-testid="auth-username"]') as HTMLInputElement;
+    const code = document.querySelector('[data-testid="auth-recovery-code"]') as HTMLInputElement;
+    await act(async () => setInputValue(username, "abyss"));
+    await act(async () => setInputValue(code, "wrong-code-here"));
+    await act(async () => {
+      (username.closest("form") as HTMLFormElement).requestSubmit();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const verdict = document.querySelector('[data-testid="auth-verdict"]');
+    expect(verdict?.textContent).toContain("Wrong name or recovery code.");
+    // The caret is back in the CODE field (the code leg's 401 beat).
+    expect(document.activeElement).toBe(code);
+    // No mnk_ overlay tripped by a wrong CODE (the same discipline as the
+    // password 401 — the overlay is the vesma-token machine's surface).
+    expect(document.querySelector('[data-testid="auth-overlay"]')).toBeNull();
+  });
+});

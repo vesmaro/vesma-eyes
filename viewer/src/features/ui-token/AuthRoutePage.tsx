@@ -19,7 +19,7 @@ import {
   PasswordRegisterForm,
   PasswordSignInForm,
 } from "./PasswordAuthForms";
-import type { FormVerdict } from "./PasswordAuthForms";
+import type { FormVerdict, SignInCredential } from "./PasswordAuthForms";
 
 /**
  * The /auth route (07k §4 as a React route; ME-080 = dressing map §1.1.6
@@ -97,7 +97,8 @@ export function AuthRoutePage() {
   const { theme, toggleTheme } = useTheme();
   const { tokenPresent, submitToken, verifyPending, rejectKind, rejectDetail, logout } =
     useUiToken();
-  const { loginWithPassword, registerAccount, passwordUser, setPassword } = useAuth();
+  const { loginWithPassword, loginWithRecoveryCode, registerAccount, passwordUser, setPassword } =
+    useAuth();
 
   const tab = tabFromSearch(location.search);
   // resolveReturnTarget rejects the self-return by construction (the current
@@ -114,6 +115,9 @@ export function AuthRoutePage() {
   // rejection that predates the mount (a dismissed mutation prompt
   // elsewhere) must not paint a stale error onto a fresh form.
   const [submitted, setSubmitted] = useState(false);
+  // The sign-in card's lead line follows the credential leg (auth-recovery
+  // codes: «Вход по логину и паролю» must not linger over the code field).
+  const [signInLeg, setSignInLeg] = useState<"password" | "recovery-code">("password");
 
   // Password round-trips: the forms disable while one is in flight; the
   // verdict survives until the next submit (never a toast, never a reload).
@@ -240,7 +244,11 @@ export function AuthRoutePage() {
   // lines; the server's own detail rides as the secondary line when it
   // carries human words (the cascade fix emptied 422 of any input echo, and
   // the generic "401 …" fallback stays hidden — the localized line says it).
-  const verdictFrom = (error: unknown, kind: "signin" | "register"): FormVerdict => {
+  const verdictFrom = (
+    error: unknown,
+    kind: "signin" | "register",
+    leg: "password" | "recovery-code" = "password",
+  ): FormVerdict => {
     const status = isApiError(error) ? error.status : 0;
     const detail =
       isApiError(error) && !/^\d{3}\b/.test(error.message) && error.message.length < 200
@@ -248,6 +256,17 @@ export function AuthRoutePage() {
         : undefined;
     if (kind === "signin") {
       if (status === 401) {
+        // Neutral on BOTH legs by server contract (wrong name ≡ wrong
+        // credential; a malformed code gets the same 401, never a cheaper
+        // 422) — the copy names the leg the USER chose, which is not an
+        // oracle. The code leg puts the caret back in the code field.
+        if (leg === "recovery-code") {
+          return {
+            text: t("auth.route.loginFailedCode"),
+            detail: t("auth.route.loginFailedCodeHelp"),
+            focus: "code",
+          };
+        }
         return {
           text: t("auth.route.loginFailed"),
           detail: t("auth.route.loginFailedHelp"),
@@ -274,12 +293,17 @@ export function AuthRoutePage() {
     return { text: t("auth.route.networkFailed") };
   };
 
-  const signIn = async (username: string, password: string) => {
+  const signIn = async (username: string, credential: SignInCredential) => {
     setSubmitted(true);
     setPasswordPending(true);
     setSignInVerdict(null);
     try {
-      const user = await loginWithPassword(username, password);
+      // ONE credential by contract (auth-recovery-codes): the form's leg
+      // switch picks the wire leg; the two shapes are unreachable mixed.
+      const user =
+        credential.kind === "password"
+          ? await loginWithPassword(username, credential.password)
+          : await loginWithRecoveryCode(username, credential.code);
       // Success (07k §4.2): the toast rides to the landing spot (the app's
       // toast region lives above the router), the redirect is the return
       // target — the cookie session is already open.
@@ -289,7 +313,13 @@ export function AuthRoutePage() {
       });
       navigate(returnTarget, { replace: true });
     } catch (error) {
-      setSignInVerdict(verdictFrom(error, "signin"));
+      setSignInVerdict(
+        verdictFrom(
+          error,
+          "signin",
+          credential.kind === "recovery-code" ? "recovery-code" : "password",
+        ),
+      );
     } finally {
       setPasswordPending(false);
     }
@@ -474,7 +504,9 @@ export function AuthRoutePage() {
                     ? t("auth.route.registerDescription")
                     : tab === "token"
                       ? t("auth.route.tokenDescription")
-                      : t("auth.route.passwordDescription")}
+                      : signInLeg === "recovery-code"
+                        ? t("auth.route.recoveryCodeDescription")
+                        : t("auth.route.passwordDescription")}
             </p>
 
             {recovery !== null ? (
@@ -554,7 +586,14 @@ export function AuthRoutePage() {
                     <PasswordSignInForm
                       pending={passwordPending}
                       verdict={signInVerdict}
-                      onSubmit={(username, password) => void signIn(username, password)}
+                      onSubmit={(username, credential) => void signIn(username, credential)}
+                      onLegChange={(leg) => {
+                        // The verdict describes the abandoned leg's attempt —
+                        // a stale «Неверное имя или пароль» over the fresh
+                        // code field would read as a verdict on the switch.
+                        setSignInVerdict(null);
+                        setSignInLeg(leg);
+                      }}
                     />
                     {/* fix/recovery-ux: the way back in for a locked-out
                      * owner — a quiet link-button under the password form.
