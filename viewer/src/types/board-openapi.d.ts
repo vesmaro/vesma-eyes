@@ -2812,14 +2812,26 @@ export interface paths {
         readonly put?: never;
         /**
          * Login Account
-         * @description Password login (ME-080 §4): verifies at the door and opens the
-         *     ``vesmaro_auth`` session. The 401 is NEUTRAL by contract — unknown
-         *     username and wrong password are indistinguishable in status, detail
-         *     AND timing (the dummy-scrypt equalizer) — while the AUDIT trail
-         *     (server_log auth.login.failed, cascade F2) records every credential
-         *     rejection with the submitted username and IP, never the password.
-         *     Errors: 401 neutral, 429 on the flat limiters. The password never
-         *     appears in any log or response.
+         * @description Password / recovery-code login (ME-080 §4 + the recovery-codes
+         *     card). Two credential legs through ONE endpoint and ONE limiter
+         *     budget (per-IP 10/60s + global 60/60s — a split budget would double
+         *     the guessing rate on the same door): ``{username, password}`` or
+         *     ``{username, recovery_code}``, never both.
+         *
+         *     The 401 is NEUTRAL by contract — unknown username, wrong password,
+         *     wrong/used/malformed recovery code are indistinguishable in status
+         *     and detail — while the AUDIT trail (server_log auth.login.failed,
+         *     cascade F2) records every credential rejection with the submitted
+         *     username and IP, never the credential itself. Timing: the password
+         *     leg burns exactly ONE scrypt verify per outcome (the dummy
+         *     equalizer); the recovery-code leg burns exactly TEN (one set size —
+         *     real hashes while the active set lasts, dummy slots after), so
+         *     remaining-count and code-shape never leak through wall clock. A
+         *     successful code login consumes its row via a DB-level CAS (two
+         *     concurrent presentations of the same code: exactly one session).
+         *     Success opens the SAME ``vesmaro_auth`` session as the password leg.
+         *     Errors: 401 neutral, 422 leg shape, 429 flat limiters. Neither the
+         *     password nor the recovery code ever appears in any log or response.
          */
         readonly post: operations["login_account_api_auth_login_post"];
         readonly delete?: never;
@@ -2921,9 +2933,85 @@ export interface paths {
          *     (cascade F2); no password VALUE ever reaches a log or a response
          *     (the global 422 handler strips field echoes). Success is a bare 204 —
          *     the parallel FE password dialog keys on it. Existing sessions are NOT
-         *     revoked by a change (no server-side session sweep in this slice).
+         *     revoked by a change (no server-side session sweep in this slice);
+         *     the account's ACTIVE RECOVERY-CODE SET is — a credential reset must
+         *     not leave backup credentials alive (cascade P1-2, ASVS V2.5/V3.3,
+         *     invalidated-in-the-same-transaction; the audit row carries the
+         *     count).
          */
         readonly post: operations["change_account_password_api_auth_password_post"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/auth/recovery-codes": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        /**
+         * Generate Account Recovery Codes
+         * @description Mint a fresh recovery-code set (auth-recovery-codes card). The
+         *     re-auth is NON-NEGOTIABLE on every leg (cascade P1-1: the ui leg
+         *     verifies too — the ui token admits the owner to the surface, the
+         *     password proves the caller KNOWS the account): ``body.password`` is
+         *     verified against the target account's CURRENT hash on BOTH legs, and
+         *     every credential-bearing outcome burns EXACTLY one scrypt verify
+         *     (the login's dummy-equalizer discipline; an existence-neutral 403
+         *     target has no real hash to verify against and burns the dummy, so a
+         *     missing name is time-indistinguishable from a real one).
+         *
+         *     Legs, by the ADR 0014 Ф2 determinism rule (no fallbacks): header
+         *     present → ui bearer ONLY; else ``vesmaro_ui`` cookie first (the owner
+         *     plumbing leg — names the account via ``username``, role=owner only,
+         *     the /api/auth/password recovery-leg gate, wrong re-auth → 401
+         *     mirrored from the session leg); else the ``vesmaro_auth`` session
+         *     (own account; a foreign ``username`` is a 403 AFTER the credential
+         *     check — wrong-password + foreign name answers 401).
+         *
+         *     Generation IS rotation: the previous active set is stamped used_at in
+         *     the same transaction that inserts the fresh hashes (a crash can never
+         *     leave two live sets or zero). There is NO delete endpoint — to drop
+         *     the codes, rotate and discard the response. Errors: 401
+         *     admission/re-auth, 403 existence-neutral, 422 shape, 429 flat
+         *     limiters (the password budget — this endpoint verifies a current
+         *     password at the door). The codes are returned ONCE; they are never
+         *     logged, never echoed again, and only their scrypt hashes persist.
+         */
+        readonly post: operations["generate_account_recovery_codes_api_auth_recovery_codes_post"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/auth/recovery-codes/status": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        /**
+         * Recovery Codes Status
+         * @description Active-set status for the settings page (auth-recovery-codes
+         *     card): ``{generated_at, remaining}`` and NOTHING else — there is no
+         *     read-back path for codes, by design. Admission mirrors the
+         *     generation endpoint (header → ui bearer only; else vesmaro_ui
+         *     cookie; else vesmaro_auth session), including the ui-token leg's
+         *     required ``username`` (query param) and its role=owner gate. NO
+         *     limiter: the endpoint verifies no credential and reveals no secret —
+         *     the same read-oracle profile as GET /api/auth/me.
+         */
+        readonly get: operations["recovery_codes_status_api_auth_recovery_codes_status_get"];
+        readonly put?: never;
+        readonly post?: never;
         readonly delete?: never;
         readonly options?: never;
         readonly head?: never;
@@ -3169,12 +3257,22 @@ export interface components {
          * AccountLoginIn
          * @description Login body: bounds only (no pattern on username — an unknown name
          *     must reach the SAME neutral 401 as a wrong password, not a 422).
+         *     EXACTLY ONE credential rides the request — ``password`` OR
+         *     ``recovery_code`` (the recovery-code leg, auth-recovery-codes card).
+         *     Both/neither is a 422 raised by the HANDLER after the limiters (the
+         *     leg choice is a request-shape fact; the response carries no hint
+         *     about which credential, if either, would have been right).
+         *     ``recovery_code`` is bounds-only too (1..64: room for hyphenated or
+         *     space-grouped pastes) — a malformed code reaches the SAME neutral
+         *     401 as a wrong one, never a cheaper 422.
          */
         readonly AccountLoginIn: {
             /** Username */
             readonly username: string;
             /** Password */
-            readonly password: string;
+            readonly password?: string | null;
+            /** Recovery Code */
+            readonly recovery_code?: string | null;
         };
         /** AccountLoginOut */
         readonly AccountLoginOut: {
@@ -5873,6 +5971,51 @@ export interface components {
             readonly enrollment: {
                 readonly [key: string]: unknown;
             };
+        } & {
+            readonly [key: string]: unknown;
+        };
+        /**
+         * RecoveryCodeStatusOut
+         * @description GET /api/auth/recovery-codes/status body — metadata ONLY, never
+         *     codes: ``generated_at`` is the active set's creation stamp ('' when
+         *     none), ``remaining`` counts unconsumed codes.
+         */
+        readonly RecoveryCodeStatusOut: {
+            /** Generated At */
+            readonly generated_at: string;
+            /** Remaining */
+            readonly remaining: number;
+        } & {
+            readonly [key: string]: unknown;
+        };
+        /**
+         * RecoveryCodesGenerateIn
+         * @description POST /api/auth/recovery-codes body. ``password`` is the REQUIRED
+         *     re-auth (verified against the target account's current hash — the
+         *     endpoint is a credential surface). ``username`` is OPTIONAL and only
+         *     ever NAMES the target: the password-session leg defaults to self and
+         *     refuses a foreign name (existence-neutral 403); the ui-token leg
+         *     REQUIRES it — the ui token carries no account identity to default to
+         *     (the /api/auth/password recovery-leg rule). Bounds only, NO charset
+         *     pattern on username; BE-15: unknown keys are an honest 422.
+         */
+        readonly RecoveryCodesGenerateIn: {
+            /** Username */
+            readonly username?: string | null;
+            /** Password */
+            readonly password: string;
+        };
+        /**
+         * RecoveryCodesOut
+         * @description The ONE response that ever carries plaintext codes. ``codes`` is
+         *     exactly _RECOVERY_SET_SIZE display strings 'xxxx-xxxx-xxxx'; the FE
+         *     shows them once and stores nothing — there is no read-back path.
+         */
+        readonly RecoveryCodesOut: {
+            /** Codes */
+            readonly codes: readonly string[];
+            /** Generated At */
+            readonly generated_at: string;
         } & {
             readonly [key: string]: unknown;
         };
@@ -11243,7 +11386,7 @@ export interface operations {
             };
         };
         readonly responses: {
-            /** @description Successful Response */
+            /** @description credentials verified; the vesmaro_auth session cookie is set */
             readonly 200: {
                 headers: {
                     readonly [name: string]: unknown;
@@ -11252,14 +11395,26 @@ export interface operations {
                     readonly "application/json": components["schemas"]["AccountLoginOut"];
                 };
             };
-            /** @description Validation Error */
+            /** @description neutral credential rejection — unknown username, wrong password, wrong/used/malformed recovery code are indistinguishable in status AND detail (timing is equalized separately: one scrypt verify on the password leg, exactly ten on the recovery-code leg) */
+            readonly 401: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description body outside the contract — not exactly one credential (password XOR recovery_code), bounds violated, unknown keys */
             readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
-                content: {
-                    readonly "application/json": components["schemas"]["HTTPValidationError"];
+                content?: never;
+            };
+            /** @description rate limit exceeded (10/60s per client + 60/60s board-wide) — ONE budget for both credentials; Retry-After set (cascade P3-1) */
+            readonly 429: {
+                headers: {
+                    readonly [name: string]: unknown;
                 };
+                content?: never;
             };
         };
     };
@@ -11344,6 +11499,101 @@ export interface operations {
             };
             /** @description rate limit exceeded (10/60s per client + 60/60s board-wide; Retry-After set) */
             readonly 429: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly generate_account_recovery_codes_api_auth_recovery_codes_post: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["RecoveryCodesGenerateIn"];
+            };
+        };
+        readonly responses: {
+            /** @description fresh set minted; the ONLY response that ever carries the plaintext codes */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["RecoveryCodesOut"];
+                };
+            };
+            /** @description no live admission (neither a password session nor the owner ui token), a non-ui bearer on the header leg, or a wrong re-auth password */
+            readonly 401: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description target refused — existence-neutral: a missing name, a member name on the ui leg and a foreign name on the session leg carry the SAME detail (no username oracle) */
+            readonly 403: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description body outside the contract (password 1..512 required, missing username on the ui-token leg, unknown keys) */
+            readonly 422: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description rate limit exceeded (10/60s per client + 60/60s board-wide, shared with the password-change budget; Retry-After set) */
+            readonly 429: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readonly recovery_codes_status_api_auth_recovery_codes_status_get: {
+        readonly parameters: {
+            readonly query?: {
+                readonly username?: string | null;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description {generated_at, remaining} of the active set — metadata only, never codes */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["RecoveryCodeStatusOut"];
+                };
+            };
+            /** @description no live admission (neither a password session nor the owner ui token), or a non-ui bearer on the header leg */
+            readonly 401: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description target refused — existence-neutral (same detail as the generation endpoint) */
+            readonly 403: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description missing username on the ui-token leg, or the query param outside its bounds */
+            readonly 422: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
