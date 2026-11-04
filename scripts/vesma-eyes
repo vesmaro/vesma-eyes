@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# vesma-eyes CLI launcher (card cli-board-utility).
+#
+# Resolves its OWN real path first (symlink-safe: the installed
+# ~/.local/bin/vesma-eyes symlink lands here — without readlink -f the
+# sibling .venv path would resolve against the symlink's directory and
+# miss the repo venv), then execs the sibling .venv python with the
+# in-repo cli package. No PATH guessing, no cwd assumptions.
+set -euo pipefail
+SELF="$(readlink -f -- "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$SELF")" && pwd)"
+# `python -m cli` resolves packages from CWD — not from the script's
+# location — so export the repo root on PYTHONPATH (prepended: it must
+# win over stale entries; the user's own PYTHONPATH is preserved). CWD
+# stays untouched, so relative flag arguments keep the caller's meaning.
+export PYTHONPATH="$SCRIPT_DIR/..${PYTHONPATH:+:$PYTHONPATH}"
+exec "$SCRIPT_DIR/../.venv/bin/python" -m cli "$@"
