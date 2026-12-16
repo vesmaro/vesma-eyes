@@ -25,7 +25,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog=PROG, description="vesma-eyes board CLI (serve / account admin)")
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    serve.add_serve_parser(sub)
+    serve_parser = serve.add_serve_parser(sub)
+    serve_parser.set_defaults(func=_cmd_serve)
 
     acc = sub.add_parser(
         "account",
